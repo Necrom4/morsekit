@@ -24,10 +24,21 @@ use std::{
     sync::LazyLock,
     time::{Duration, Instant},
 };
+
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 const COPIED_MESSAGE_DURATION: Duration = Duration::from_secs(2);
 const CURSOR: &str = "█";
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const MORSE_PANEL_HEIGHT_PERCENT: u16 = 50;
+const PANEL_PADDING: u16 = 1;
+
+const TONE_AMPLITUDE: f32 = 0.20;
+
+const MILLIS_PER_MINUTE: u64 = 60_000;
+const DITS_PER_STANDARD_WORD: u64 = 50;
+const MIN_WPM: u64 = 1;
+const MAX_DIT_MILLIS: u64 = MILLIS_PER_MINUTE / (DITS_PER_STANDARD_WORD * MIN_WPM);
 
 static MORSE_TABLE: LazyLock<HashMap<&str, char>> = LazyLock::new(|| {
     HashMap::from([
@@ -92,13 +103,13 @@ static MORSE_TABLE: LazyLock<HashMap<&str, char>> = LazyLock::new(|| {
 #[command(version, about = "Live Morse code translator")]
 struct Args {
     /// Minimum signal duration, in dits, classified as a dah
-    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / 1_200))]
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / MAX_DIT_MILLIS))]
     dah_threshold: u64,
     /// Silence threshold, in dits, that ends a letter
-    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / 1_200))]
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / MAX_DIT_MILLIS))]
     letter_gap_threshold: u64,
     /// Silence threshold, in dits, that creates a word gap
-    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / 1_200))]
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / MAX_DIT_MILLIS))]
     word_gap_threshold: u64,
     /// Mute beep sound
     #[arg(short, long)]
@@ -107,7 +118,7 @@ struct Args {
     #[arg(short, long, default_value_t = 600, value_parser = clap::value_parser!(u16).range(220..=880))]
     pitch: u16,
     /// Morse speed in words per minute
-    #[arg(short, long, default_value_t = 12, value_parser = clap::value_parser!(u64).range(1..=50))]
+    #[arg(short, long, default_value_t = 12, value_parser = clap::value_parser!(u64).range(MIN_WPM..=50))]
     wpm: u64,
 }
 
@@ -166,7 +177,7 @@ struct Timing {
 impl Timing {
     fn from_args(args: &Args) -> Self {
         // Following https://morsecode.world/international/timing.
-        let dit_ms = 60_000 / (50 * args.wpm);
+        let dit_ms = MILLIS_PER_MINUTE / (DITS_PER_STANDARD_WORD * args.wpm);
         Self {
             dah_threshold: Duration::from_millis(args.dah_threshold * dit_ms),
             letter_gap_threshold: Duration::from_millis(args.letter_gap_threshold * dit_ms),
@@ -275,7 +286,7 @@ impl App {
                     self.key_pressed_at = Some(Instant::now());
                     if let Some(audio_device) = &self.audio_device {
                         let player = Player::connect_new(audio_device.mixer());
-                        let source = SineWave::new(self.pitch).amplify(0.20);
+                        let source = SineWave::new(self.pitch).amplify(TONE_AMPLITUDE);
                         player.append(source);
                         self.active_tone = Some(player);
                     }
@@ -381,7 +392,10 @@ impl Widget for &App {
             return;
         }
 
-        let layout = Layout::vertical([Constraint::Percentage(50), Constraint::Fill(1)]);
+        let layout = Layout::vertical([
+            Constraint::Percentage(MORSE_PANEL_HEIGHT_PERCENT),
+            Constraint::Fill(1),
+        ]);
         let [top, bottom] = layout.areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
@@ -390,7 +404,7 @@ impl Widget for &App {
             .title(morse_title.left_aligned())
             .title(title.centered())
             .border_set(border::ROUNDED)
-            .padding(Padding::uniform(1));
+            .padding(Padding::uniform(PANEL_PADDING));
         let mut morse = Line::from(self.morse.as_str());
         if self.cursor_visible() {
             morse.push_span(CURSOR);
@@ -420,7 +434,7 @@ impl Widget for &App {
             .title(text_title.left_aligned())
             .title_bottom(instructions.centered())
             .border_set(border::ROUNDED)
-            .padding(Padding::uniform(1));
+            .padding(Padding::uniform(PANEL_PADDING));
         Paragraph::new(self.displayed_text())
             .left_aligned()
             .wrap(Wrap { trim: true })
