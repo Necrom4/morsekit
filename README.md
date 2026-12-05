@@ -1,23 +1,51 @@
 # morsekit
 
-A terminal Morse code keyer with live translation
+A terminal Morse code keyer with live translation.
+
+<img width="864" height="542" alt="Screenshot 2026-12-05 at 13 19 13_cropped" src="https://github.com/user-attachments/assets/c9df7eba-3fe2-46cd-9674-07612f7f4b6c" />
+
+## Features
+
+- Live morse keying with audio feedback.
+- Live translation of keyed input.
+- Copy result.
 
 ## Requirements
 
-Your terminal must support key press and release events. Run it in a compatible
-terminal such as kitty; some embedded terminals (neovim, tmux) do not forward
-key releases.
+- Terminal support for key press and release events (nvim/tmux inside a supported terminal will not work).
+- Rust 1.95 or newer when installing with Cargo or building from source.
+- ALSA development headers for sound on Linux (e.g. `libasound2-dev` on Debian and Ubuntu).
 
 ## Install
 
-Install from GitHub with Cargo:
+**Homebrew**
 
 ```sh
-cargo install --git https://github.com/necrom4/morsekit.git
+brew install necrom4/tap/morsekit
 ```
 
-Or run it from a clone:
+**Cargo**
 
 ```sh
+cargo install morsekit
+```
+
+**Build from source**
+
+```sh
+git clone https://github.com/necrom4/morsekit.git
+cd morsekit
 cargo run --release
 ```
+
+## Roadmap
+
+- [ ] Text -> Morse translation.
+- [ ] Play audio of morse translation result.
+- [ ] Morse code table pop up.
+- [ ] Double paddle input.
+- [ ] CLI translation and modes.
+
+## Contributing
+
+Contributions are more than welcome, see [CONTRIBUTING.md](./CONTRIBUTING.md).
