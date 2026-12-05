@@ -18,6 +18,12 @@ A terminal Morse code keyer with live translation.
 
 ## Install
 
+**Homebrew**
+
+```sh
+brew install necrom4/tap/morsekit
+```
+
 **Cargo**
 
 ```sh
