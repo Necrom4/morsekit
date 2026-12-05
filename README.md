@@ -13,6 +13,8 @@ A terminal Morse code keyer with live translation.
 ## Requirements
 
 - Terminal support for key press and release events (nvim/tmux inside a supported terminal will not work).
+- Rust 1.95 or newer when built from source.
+- ALSA development headers for sound on Linux (e.g. `libasound2-dev` on Debian and Ubuntu).
 
 ## Install
 
