@@ -40,4 +40,4 @@ cargo run --release
 
 ## Contributing
 
-Contributions are more than welcome, see CONTRIBUTING.md.
+Contributions are more than welcome, see [CONTRIBUTING.md](./CONTRIBUTING.md).
