@@ -3,3 +3,20 @@
 release_always = false
 # Only open a release PR for changes users notice.
 release_commits = "^(feat|fix|perf)[(:!]"
+
+[changelog]
+protect_breaking_commits = true
+commit_parsers = [
+  { message = "^feat[(:!]", group = "Features" },
+  { message = "^fix[(:!]", group = "Bug fixes" },
+  { message = "^perf[(:!]", group = "Performance" },
+  { message = "^docs[(:!]", group = "Documentation" },
+  { message = "^refactor[(:!]", group = "Refactoring" },
+  { message = "^test[(:!]", group = "Tests" },
+  { message = "^build[(:!]", group = "Build" },
+  { message = "^ci[(:!]", group = "CI" },
+  { message = "^style[(:!]", group = "Style" },
+  { message = "^chore[(:!]", group = "Maintenance" },
+  { message = "^[Rr]evert[(:! ]", group = "Reverts" },
+  { message = ".*", group = "Other" },
+]
