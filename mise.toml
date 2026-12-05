@@ -1,5 +1,5 @@
 [tools]
-rust = "1.100"
+rust = { version = "1.100", components = ["rustfmt", "clippy"] }
 rust-analyzer = "latest"
 hk = "2.15.0"
 taplo = "latest"
