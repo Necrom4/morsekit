@@ -2,7 +2,7 @@
 name = "morsekit"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 description = "A terminal Morse code keyer with live translation"
 license = "MIT"
 repository = "https://github.com/Necrom4/morsekit"
