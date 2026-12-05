@@ -26,6 +26,8 @@ use std::{
 };
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const COPIED_MESSAGE_DURATION: Duration = Duration::from_secs(2);
+const CURSOR: &str = "█";
+const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 static MORSE_TABLE: LazyLock<HashMap<&str, char>> = LazyLock::new(|| {
     HashMap::from([
@@ -196,6 +198,7 @@ struct App {
     pitch: f32,
     too_small: bool,
     copied_at: Option<Instant>,
+    cursor_blink_started_at: Instant,
     exit: bool,
 }
 
@@ -214,6 +217,7 @@ impl App {
             pitch,
             too_small: false,
             copied_at: None,
+            cursor_blink_started_at: Instant::now(),
             exit: false,
         }
     }
@@ -279,7 +283,8 @@ impl App {
                     self.letter_gap_added = false;
                 }
                 KeyCode::Backspace if self.key_pressed_at.is_none() && !self.too_small => {
-                    self.delete_last_word()
+                    self.delete_last_word();
+                    self.restart_cursor_blink();
                 }
                 KeyCode::Char('y') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.copy_text()
@@ -302,6 +307,7 @@ impl App {
                     self.morse.push(signal);
                     self.key_pressed_at.take();
                     self.last_signal_ended_at = Some(signal_ended_at);
+                    self.restart_cursor_blink();
                 }
                 _ => {}
             },
@@ -340,9 +346,22 @@ impl App {
             .is_some_and(|copied_at| copied_at.elapsed() < COPIED_MESSAGE_DURATION)
     }
 
+    fn restart_cursor_blink(&mut self) {
+        self.cursor_blink_started_at = Instant::now();
+    }
+
+    // Solid while the key is held, so the cursor never disappears mid-signal.
+    fn cursor_visible(&self) -> bool {
+        self.key_pressed_at.is_some() || is_blink_on(self.cursor_blink_started_at.elapsed())
+    }
+
     fn exit(&mut self) {
         self.exit = true;
     }
+}
+
+fn is_blink_on(elapsed: Duration) -> bool {
+    (elapsed.as_millis() / CURSOR_BLINK_INTERVAL.as_millis()).is_multiple_of(2)
 }
 
 impl Widget for &App {
@@ -372,7 +391,11 @@ impl Widget for &App {
             .title(title.centered())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(1));
-        Paragraph::new(self.morse.as_str())
+        let mut morse = Line::from(self.morse.as_str());
+        if self.cursor_visible() {
+            morse.push_span(CURSOR);
+        }
+        Paragraph::new(morse)
             .left_aligned()
             .wrap(Wrap { trim: true })
             .block(block_top)
@@ -457,7 +480,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     mod layout {
         use super::super::{
-            App, Args, COPIED_MESSAGE_DURATION, MIN_HEIGHT, MIN_WIDTH, Timing, is_too_small,
+            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, MIN_HEIGHT,
+            MIN_WIDTH, Timing, is_too_small,
         };
         use clap::Parser;
         use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
@@ -473,6 +497,17 @@ mod tests {
             let mut buffer = Buffer::empty(area);
             app.render(area, &mut buffer);
             buffer.content().iter().map(|cell| cell.symbol()).collect()
+        }
+
+        fn render_rows(app: &App, width: u16, height: u16) -> Vec<String> {
+            let area = Rect::new(0, 0, width, height);
+            let mut buffer = Buffer::empty(area);
+            app.render(area, &mut buffer);
+            buffer
+                .content()
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect()
         }
 
         fn render_text(width: u16, height: u16) -> String {
@@ -538,6 +573,53 @@ mod tests {
             app.pending_morse.push('-');
 
             assert_eq!(app.displayed_text(), "SOT");
+        }
+
+        #[test]
+        fn cursor_follows_the_morse_text() {
+            let mut app = app();
+            app.morse.push_str(".- ");
+
+            assert!(render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains(&format!(".- {CURSOR}")));
+        }
+
+        #[test]
+        fn cursor_wraps_with_the_morse_text() {
+            let mut app = app();
+            let inner_width = usize::from(MIN_WIDTH) - 4;
+            app.morse = ".".repeat(inner_width);
+
+            // At the minimum height the top panel only fits one row of text.
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT * 2);
+            let row_of = |needle: &str| rows.iter().position(|row| row.contains(needle));
+
+            assert_eq!(row_of(CURSOR), row_of(".").map(|row| row + 1));
+        }
+
+        #[test]
+        fn cursor_is_hidden_during_the_off_half_of_a_blink() {
+            let mut app = app();
+            app.cursor_blink_started_at = Instant::now()
+                .checked_sub(CURSOR_BLINK_INTERVAL + CURSOR_BLINK_INTERVAL / 2)
+                .unwrap();
+
+            assert!(!render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains(CURSOR));
+        }
+    }
+
+    mod cursor_blink {
+        use super::super::{CURSOR_BLINK_INTERVAL, is_blink_on};
+        use std::time::Duration;
+
+        #[test]
+        fn starts_visible() {
+            assert!(is_blink_on(Duration::ZERO));
+        }
+
+        #[test]
+        fn alternates_every_interval() {
+            assert!(!is_blink_on(CURSOR_BLINK_INTERVAL));
+            assert!(is_blink_on(CURSOR_BLINK_INTERVAL * 2));
         }
     }
 
