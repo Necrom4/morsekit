@@ -33,6 +33,9 @@ jobs:
 
       - &rust
         uses: jdx/mise-action@v5
+        env:
+          # These jobs install Rust only; Git hooks are not needed in CI.
+          MISE_NO_HOOKS: "1"
         with:
           install_args: rust
 
