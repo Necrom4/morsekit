@@ -6,8 +6,14 @@ on:
       - master
 
 jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   # Publishes to crates.io, tags and creates the GitHub release once the release PR is merged.
   release:
+    needs: check
     if: github.repository_owner == 'Necrom4'
     runs-on: ubuntu-latest
     permissions:
@@ -40,6 +46,7 @@ jobs:
 
   # Opens or updates the release PR with the next version and changelog.
   release-pr:
+    needs: release
     if: github.repository_owner == 'Necrom4'
     runs-on: ubuntu-latest
     permissions:
