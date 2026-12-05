@@ -35,6 +35,8 @@ jobs:
       # Runs the same steps as the git hooks, so hk.pkl stays the single source of truth.
       - name: hk check
         run: hk check --all
+      - name: Test Homebrew formula generator
+        run: python3 .github/scripts/test_homebrew_formula.py
 
   minimum-rust:
     runs-on: ubuntu-latest

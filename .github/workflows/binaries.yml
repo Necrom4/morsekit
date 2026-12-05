@@ -1,0 +1,103 @@
+name: binaries and Homebrew
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    if: github.repository_owner == 'Necrom4' && !github.event.release.prerelease
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive: morsekit_Darwin_arm64.tar.gz
+          - os: macos-15
+            target: x86_64-apple-darwin
+            archive: morsekit_Darwin_x86_64.tar.gz
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: morsekit_Linux_x86_64.tar.gz
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: morsekit_Linux_arm64.tar.gz
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Install ALSA headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          tar -czf "$ARCHIVE" -C "target/$TARGET/release" morsekit
+      - name: Verify native binary
+        if: matrix.target != 'x86_64-apple-darwin'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: '"target/$TARGET/release/morsekit" --version'
+      - name: Upload release archive
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: gh release upload "$TAG" "$ARCHIVE" --clobber
+
+  homebrew:
+    needs: binaries
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+          path: morsekit
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Necrom4/homebrew-tap
+          ref: master
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Download archives and generate formula
+        run: |
+          mkdir archives
+          gh release download "$TAG" --repo Necrom4/morsekit --pattern 'morsekit_*.tar.gz' --dir archives
+          python3 morsekit/.github/scripts/homebrew_formula.py "$TAG" archives > tap/Formula/morsekit.rb
+          ruby -c tap/Formula/morsekit.rb
+      - name: Update tap
+        working-directory: tap
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/morsekit.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "brew: update morsekit to $TAG"
+            git push
+          fi
