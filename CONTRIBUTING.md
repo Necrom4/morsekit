@@ -13,24 +13,33 @@ If you found a bug, have a question or feature suggestion, [open a new issue](ht
 
 If you want to contribute with a PR, you must first set up your development environment.
 
-1. Fork this repository.
+1. Fork this repository and clone your fork:
+
+   ```sh
+   git clone https://github.com/<your-username>/morsekit.git
+   cd morsekit
+   ```
+
 2. Install and activate [mise](https://mise.jdx.dev/getting-started.html).
-3. `cd` into the morsekit repository and install the dependencies.
+3. Install the development tools:
 
    ```sh
    mise trust    # let mise read the configuration of this repository
-   mise install  # install the pinned tools and git hooks
+   mise install  # install tools and run the hook installer
    ```
 
-4. Check that everything works.
+4. Verify that Git hooks are installed and check the project:
 
    ```sh
-   cargo run --release  # runs morsekit
-   mise check           # runs hk checks
+   hk install --mise  # install hooks if the post-install hook did not run
+   mise run check     # run formatting checks, Clippy, and tests
+   cargo run --release
    ```
 
-When you're ready, start writing granular and well written commits to a new branch.
-When you push, `hk` will automatically run some checks for you; you can then create your PR.
+Create a branch for your change, make small conventional commits, and push it
+to your fork. Open a pull request against `master` and link the relevant issue
+in its description, for example `Closes #123`. The Git hooks run checks locally;
+CI runs checks again on the pull request.
 
 > [!TIP]
 > If you want to help but don't know how, there may be issues labeled [good first issue](https://github.com/Necrom4/morsekit/issues?q=is%3Aissue+state%3Aopen+label%3A%22good+first+issue%22) waiting for you!
