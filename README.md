@@ -13,7 +13,7 @@ A terminal Morse code keyer with live translation.
 ## Requirements
 
 - Terminal support for key press and release events (nvim/tmux inside a supported terminal will not work).
-- Rust 1.95 or newer when built from source.
+- Rust 1.95 or newer when installing with Cargo or building from source.
 - ALSA development headers for sound on Linux (e.g. `libasound2-dev` on Debian and Ubuntu).
 
 ## Install
@@ -27,7 +27,7 @@ brew install necrom4/tap/morsekit
 **Cargo**
 
 ```sh
-cargo install --git https://github.com/necrom4/morsekit.git
+cargo install morsekit
 ```
 
 **Build from source**
