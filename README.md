@@ -37,3 +37,7 @@ cargo run --release
 - [ ] Morse code table pop up.
 - [ ] Double paddle input.
 - [ ] CLI translation and modes.
+
+## Contributing
+
+Contributions are more than welcome, see CONTRIBUTING.md.
