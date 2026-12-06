@@ -422,7 +422,7 @@ impl Widget for &App {
             let label = if fraction >= 1.0 { " DAH " } else { " DIT " };
             Line::from(vec![" MORSE ".bold(), meter.cyan(), label.yellow().bold()])
         } else {
-            Line::from(" MORSE ".bold())
+            Line::from(vec![" MORSE ".bold(), " ░░░░░░░░ ".cyan()])
         };
         let block_top = Block::bordered()
             .title(morse_title.left_aligned())
@@ -686,6 +686,11 @@ mod tests {
                 "Space to sign | Backspace to delete a word | Ctrl-Y to copy | Esc to quit"
             ));
             assert!(!text.contains("too small"));
+        }
+
+        #[test]
+        fn idle_keying_shows_empty_meter() {
+            assert!(render_text(MIN_WIDTH, MIN_HEIGHT).contains("░░░░░░░░"));
         }
 
         #[test]
