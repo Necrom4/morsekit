@@ -414,16 +414,37 @@ impl Widget for &App {
         let [top, bottom] = layout.areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
-        let morse_title = if let Keying::Down { since } = self.keying {
-            let fraction =
-                (since.elapsed().as_secs_f64() / self.timing.dah_threshold.as_secs_f64()).min(1.0);
-            let filled = (fraction * 8.0) as usize;
-            let meter = format!(" {}{} ", "█".repeat(filled), "░".repeat(8 - filled));
-            let label = if fraction >= 1.0 { " DAH " } else { " DIT " };
-            Line::from(vec![" MORSE ".bold(), meter.cyan(), label.yellow().bold()])
-        } else {
-            Line::from(vec![" MORSE ".bold(), " ░░░░░░░░ ".cyan()])
+        let (fraction, label) = match self.keying {
+            Keying::Idle => (0.0, ""),
+            Keying::Down { since } => {
+                let fraction = progress(since.elapsed(), self.timing.dah_threshold);
+                (fraction, if fraction >= 1.0 { " DAH " } else { " DIT " })
+            }
+            Keying::Waiting {
+                since,
+                letter_ended: false,
+            } => (
+                progress(since.elapsed(), self.timing.letter_gap_threshold),
+                " LETTER ",
+            ),
+            Keying::Waiting {
+                since,
+                letter_ended: true,
+            } => (
+                progress(
+                    since
+                        .elapsed()
+                        .saturating_sub(self.timing.letter_gap_threshold),
+                    self.timing
+                        .word_gap_threshold
+                        .saturating_sub(self.timing.letter_gap_threshold),
+                ),
+                " WORD ",
+            ),
         };
+        let filled = (fraction * 8.0) as usize;
+        let meter = format!(" {}{} ", "█".repeat(filled), "░".repeat(8 - filled));
+        let morse_title = Line::from(vec![" MORSE ".bold(), meter.cyan(), label.yellow().bold()]);
         let block_top = Block::bordered()
             .title(morse_title.left_aligned())
             .title(title.centered())
@@ -478,6 +499,14 @@ impl Widget for &App {
             .scroll((bottom_scroll(text_lines, inner_bottom.height), 0))
             .block(block_bottom)
             .render(bottom, buf);
+    }
+}
+
+fn progress(elapsed: Duration, threshold: Duration) -> f64 {
+    if threshold.is_zero() {
+        1.0
+    } else {
+        (elapsed.as_secs_f64() / threshold.as_secs_f64()).min(1.0)
     }
 }
 
@@ -624,12 +653,12 @@ mod tests {
 
     mod layout {
         use super::super::{
-            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, MIN_HEIGHT,
-            MIN_WIDTH, Timing, is_too_small,
+            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, Keying, MIN_HEIGHT,
+            MIN_WIDTH, Timing, is_too_small, progress,
         };
         use clap::Parser;
         use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
 
         fn app() -> App {
             let args = Args::try_parse_from(["morsekit"]).expect("defaults should parse");
@@ -691,6 +720,35 @@ mod tests {
         #[test]
         fn idle_keying_shows_empty_meter() {
             assert!(render_text(MIN_WIDTH, MIN_HEIGHT).contains("░░░░░░░░"));
+        }
+
+        #[test]
+        fn meter_shows_letter_and_word_gap_progress() {
+            let mut app = app();
+            app.timing.letter_gap_threshold = Duration::from_secs(10);
+            app.timing.word_gap_threshold = Duration::from_secs(30);
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(5),
+                letter_ended: false,
+            };
+            let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(letter.contains("████░░░░  LETTER"));
+
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(20),
+                letter_ended: true,
+            };
+            let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(word.contains("████░░░░  WORD"));
+        }
+
+        #[test]
+        fn meter_progress_is_bounded_and_handles_equal_gap_thresholds() {
+            assert_eq!(
+                progress(Duration::from_secs(2), Duration::from_secs(1)),
+                1.0
+            );
+            assert_eq!(progress(Duration::ZERO, Duration::ZERO), 1.0);
         }
 
         #[test]
