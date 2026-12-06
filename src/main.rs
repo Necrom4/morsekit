@@ -449,9 +449,15 @@ impl Widget for &App {
         };
         let meter = Line::from(vec![
             " ".into(),
+            format!("{:>8}", if pressing { "" } else { label })
+                .yellow()
+                .bold(),
             left.cyan().dim(),
             "│".into(),
             right.cyan(),
+            format!("{:<8}", if pressing { label } else { "" })
+                .yellow()
+                .bold(),
             " ".into(),
         ]);
         let morse_title = Line::from(" MORSE ".bold());
@@ -459,7 +465,6 @@ impl Widget for &App {
             .title(morse_title.left_aligned())
             .title(title.centered())
             .title_bottom(meter.centered())
-            .title_bottom(Line::from(label.yellow().bold()).right_aligned())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
         let inner_top = block_top.inner(top);
@@ -744,16 +749,14 @@ mod tests {
                 letter_ended: false,
             };
             let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(letter.contains("░░░░░░░█│░░░░░░░░"));
-            assert!(letter.contains("LETTER"));
+            assert!(letter.contains("LETTER ░░░░░░░█│░░░░░░░░"));
 
             app.keying = Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(20),
                 letter_ended: true,
             };
             let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(word.contains("░░░█████│░░░░░░░░"));
-            assert!(word.contains("WORD"));
+            assert!(word.contains("WORD ░░░█████│░░░░░░░░"));
         }
 
         #[test]
@@ -764,8 +767,7 @@ mod tests {
                 since: Instant::now() - Duration::from_secs(5),
             };
             let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(rendered.contains("░░░░░░░░│████░░░░"));
-            assert!(rendered.contains("DIT"));
+            assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
         }
 
         #[test]
