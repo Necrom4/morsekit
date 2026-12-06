@@ -193,16 +193,20 @@ fn is_too_small(width: u16, height: u16) -> bool {
     width < MIN_WIDTH || height < MIN_HEIGHT
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Keying {
+    Idle,
+    Down { since: Instant },
+    Waiting { since: Instant, letter_ended: bool },
+}
+
 struct App {
     timing: Timing,
     // TODO: add a text->morse mode (`Mode::TextToMorse`).
     pending_morse: String,
     morse: String,
     text: String,
-    // keying state
-    key_pressed_at: Option<Instant>,
-    last_signal_ended_at: Option<Instant>,
-    letter_gap_added: bool,
+    keying: Keying,
     // audio
     active_tone: Option<Player>,
     audio_device: Option<MixerDeviceSink>,
@@ -220,9 +224,7 @@ impl App {
             pending_morse: String::new(),
             morse: String::new(),
             text: String::new(),
-            key_pressed_at: None,
-            last_signal_ended_at: None,
-            letter_gap_added: false,
+            keying: Keying::Idle,
             active_tone: None,
             audio_device,
             pitch,
@@ -258,18 +260,25 @@ impl App {
     }
 
     fn tick(&mut self) {
-        if let Some(signal_ended_at) = self.last_signal_ended_at {
-            let gap = signal_ended_at.elapsed();
-            if !self.letter_gap_added && gap >= self.timing.letter_gap_threshold {
+        if let Keying::Waiting {
+            since,
+            letter_ended,
+        } = self.keying
+        {
+            let gap = since.elapsed();
+            if !letter_ended && gap >= self.timing.letter_gap_threshold {
                 self.text.push(decode(&self.pending_morse));
                 self.pending_morse.clear();
                 self.morse.push(' ');
-                self.letter_gap_added = true;
+                self.keying = Keying::Waiting {
+                    since,
+                    letter_ended: true,
+                };
             }
             if gap >= self.timing.word_gap_threshold {
                 self.morse.push_str("/ ");
                 self.text.push(' ');
-                self.last_signal_ended_at = None;
+                self.keying = Keying::Idle;
             }
         }
     }
@@ -282,18 +291,22 @@ impl App {
                 KeyCode::Char('c') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.exit()
                 }
-                KeyCode::Char(' ') if self.key_pressed_at.is_none() && !self.too_small => {
-                    self.key_pressed_at = Some(Instant::now());
+                KeyCode::Char(' ')
+                    if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
+                {
+                    self.keying = Keying::Down {
+                        since: Instant::now(),
+                    };
                     if let Some(audio_device) = &self.audio_device {
                         let player = Player::connect_new(audio_device.mixer());
                         let source = SineWave::new(self.pitch).amplify(TONE_AMPLITUDE);
                         player.append(source);
                         self.active_tone = Some(player);
                     }
-                    self.last_signal_ended_at = None;
-                    self.letter_gap_added = false;
                 }
-                KeyCode::Backspace if self.key_pressed_at.is_none() && !self.too_small => {
+                KeyCode::Backspace
+                    if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
+                {
                     self.delete_last_word();
                     self.restart_cursor_blink();
                 }
@@ -303,12 +316,12 @@ impl App {
                 _ => {}
             },
             KeyEventKind::Release => match key_event.code {
-                KeyCode::Char(' ') if let Some(signal_started_at) = self.key_pressed_at => {
+                KeyCode::Char(' ') if let Keying::Down { since } = self.keying => {
                     let signal_ended_at = Instant::now();
                     if let Some(player) = self.active_tone.take() {
                         player.stop();
                     }
-                    let duration = signal_ended_at - signal_started_at;
+                    let duration = signal_ended_at - since;
                     let signal = if duration < self.timing.dah_threshold {
                         '.'
                     } else {
@@ -316,8 +329,10 @@ impl App {
                     };
                     self.pending_morse.push(signal);
                     self.morse.push(signal);
-                    self.key_pressed_at.take();
-                    self.last_signal_ended_at = Some(signal_ended_at);
+                    self.keying = Keying::Waiting {
+                        since: signal_ended_at,
+                        letter_ended: false,
+                    };
                     self.restart_cursor_blink();
                 }
                 _ => {}
@@ -330,8 +345,7 @@ impl App {
         delete_last_word(&mut self.morse, "/ ");
         delete_last_word(&mut self.text, " ");
         self.pending_morse.clear();
-        self.last_signal_ended_at = None;
-        self.letter_gap_added = false;
+        self.keying = Keying::Idle;
     }
 
     fn displayed_text(&self) -> String {
@@ -363,7 +377,8 @@ impl App {
 
     // Solid while the key is held, so the cursor never disappears mid-signal.
     fn cursor_visible(&self) -> bool {
-        self.key_pressed_at.is_some() || is_blink_on(self.cursor_blink_started_at.elapsed())
+        matches!(self.keying, Keying::Down { .. })
+            || is_blink_on(self.cursor_blink_started_at.elapsed())
     }
 
     fn exit(&mut self) {
@@ -492,6 +507,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    mod keying {
+        use super::super::{App, Keying, Timing};
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        use std::time::{Duration, Instant};
+
+        fn app() -> App {
+            App::new(
+                Timing {
+                    dah_threshold: Duration::from_secs(1),
+                    letter_gap_threshold: Duration::from_secs(2),
+                    word_gap_threshold: Duration::from_secs(5),
+                },
+                None,
+                600.0,
+            )
+        }
+
+        fn key(app: &mut App, code: KeyCode, kind: KeyEventKind) {
+            app.handle_key_event(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind));
+        }
+
+        #[test]
+        fn press_release_and_gaps_transition_once() {
+            let mut app = app();
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Release);
+            assert!(matches!(app.keying, Keying::Idle));
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
+            let Keying::Down { since } = app.keying else {
+                panic!("key should be down")
+            };
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
+            assert!(matches!(app.keying, Keying::Down { since: s } if s == since));
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Release);
+            assert_eq!(app.pending_morse, ".");
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(3),
+                letter_ended: false,
+            };
+            app.tick();
+            app.tick();
+            assert_eq!(app.text, "E");
+            assert_eq!(app.morse, ". ");
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(6),
+                letter_ended: true,
+            };
+            app.tick();
+            app.tick();
+            assert!(matches!(app.keying, Keying::Idle));
+            assert_eq!(app.text, "E ");
+            assert_eq!(app.morse, ". / ");
+        }
+
+        #[test]
+        fn word_gap_can_end_letter_and_word_in_one_tick() {
+            let mut app = app();
+            app.pending_morse.push('-');
+            app.morse.push('-');
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(6),
+                letter_ended: false,
+            };
+            app.tick();
+            assert_eq!(app.text, "T ");
+            assert_eq!(app.morse, "- / ");
+            assert!(matches!(app.keying, Keying::Idle));
+        }
+
+        #[test]
+        fn deletion_resets_waiting_but_is_ignored_while_down() {
+            let mut app = app();
+            app.morse.push('.');
+            app.pending_morse.push('.');
+            app.keying = Keying::Waiting {
+                since: Instant::now(),
+                letter_ended: false,
+            };
+            key(&mut app, KeyCode::Backspace, KeyEventKind::Press);
+            assert!(matches!(app.keying, Keying::Idle));
+            assert!(app.morse.is_empty());
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
+            key(&mut app, KeyCode::Backspace, KeyEventKind::Press);
+            assert!(matches!(app.keying, Keying::Down { .. }));
+        }
+    }
+
     mod layout {
         use super::super::{
             App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, MIN_HEIGHT,
