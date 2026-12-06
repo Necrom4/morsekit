@@ -444,7 +444,12 @@ impl Widget for &App {
         };
         let filled = (fraction * 8.0) as usize;
         let meter = format!(" {}{} ", "█".repeat(filled), "░".repeat(8 - filled));
-        let morse_title = Line::from(vec![" MORSE ".bold(), meter.cyan(), label.yellow().bold()]);
+        let meter = if matches!(self.keying, Keying::Down { .. }) {
+            meter.cyan()
+        } else {
+            meter.cyan().dim()
+        };
+        let morse_title = Line::from(vec![" MORSE ".bold(), meter, label.yellow().bold()]);
         let block_top = Block::bordered()
             .title(morse_title.left_aligned())
             .title(title.centered())
