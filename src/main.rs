@@ -214,6 +214,7 @@ struct App {
     too_small: bool,
     copied_at: Option<Instant>,
     deleted_at: Option<Instant>,
+    word_gap_at: Option<Instant>,
     cursor_blink_started_at: Instant,
     exit: bool,
 }
@@ -232,6 +233,7 @@ impl App {
             too_small: false,
             copied_at: None,
             deleted_at: None,
+            word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
             exit: false,
         }
@@ -281,6 +283,7 @@ impl App {
                 self.morse.push_str("/ ");
                 self.text.push(' ');
                 self.keying = Keying::Idle;
+                self.word_gap_at = Some(Instant::now());
             }
         }
     }
@@ -297,6 +300,7 @@ impl App {
                     if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
                 {
                     self.deleted_at = None;
+                    self.word_gap_at = None;
                     self.keying = Keying::Down {
                         since: Instant::now(),
                     };
@@ -312,6 +316,7 @@ impl App {
                 {
                     self.delete_last_word();
                     self.deleted_at = Some(Instant::now());
+                    self.word_gap_at = None;
                     self.restart_cursor_blink();
                 }
                 KeyCode::Char('y') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -418,7 +423,11 @@ impl Widget for &App {
         let [top, bottom] = layout.areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
+        let word_gap_visible = self
+            .word_gap_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
         let (fraction, label) = match self.keying {
+            Keying::Idle if word_gap_visible => (1.0, " WORD "),
             Keying::Idle => (0.0, ""),
             Keying::Down { since } => {
                 let fraction = progress(since.elapsed(), self.timing.dah_threshold);
@@ -429,19 +438,21 @@ impl Widget for &App {
                 letter_ended: false,
             } => (
                 progress(since.elapsed(), self.timing.word_gap_threshold),
-                " LETTER ",
+                "",
             ),
             Keying::Waiting {
                 since,
                 letter_ended: true,
             } => (
                 progress(since.elapsed(), self.timing.word_gap_threshold),
-                " WORD ",
+                " LETTER ",
             ),
         };
         let filled = (fraction * 8.0) as usize;
         let pressing = matches!(self.keying, Keying::Down { .. });
-        let left = if matches!(self.keying, Keying::Waiting { .. }) {
+        let left = if matches!(self.keying, Keying::Waiting { .. })
+            || matches!(self.keying, Keying::Idle) && word_gap_visible
+        {
             format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled))
         } else {
             "░".repeat(8)
@@ -771,16 +782,27 @@ mod tests {
                 since: Instant::now() - Duration::from_secs(5),
                 letter_ended: false,
             };
-            let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(letter.contains("LETTER  ░░░░░░░█│░░░░░░░░"));
-            assert!(letter.contains("░░░░░░░░ ─────────"));
+            let within_letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(within_letter.contains("───────── ░░░░░░░█│░░░░░░░░"));
+            assert!(!within_letter.contains("LETTER"));
+            assert!(!within_letter.contains("WORD"));
 
             app.keying = Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(20),
                 letter_ended: true,
             };
+            let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(letter.contains("LETTER  ░░░█████│░░░░░░░░"));
+
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(31),
+                letter_ended: true,
+            };
+            app.tick();
             let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(word.contains("WORD  ░░░█████│░░░░░░░░"));
+            assert!(word.contains("WORD  ████████│░░░░░░░░"));
+            app.word_gap_at = Some(Instant::now() - Duration::from_secs(1));
+            assert!(!render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains("WORD"));
         }
 
         #[test]
