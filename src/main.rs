@@ -250,7 +250,7 @@ impl App {
         if let Some(signal_ended_at) = self.last_signal_ended_at {
             let gap = signal_ended_at.elapsed();
             if !self.letter_gap_added && gap >= self.timing.letter_gap_threshold {
-                self.text.push(decode(&self.pending_morse));
+                self.text.extend(decode(&self.pending_morse));
                 self.pending_morse.clear();
                 self.morse.push(' ');
                 self.letter_gap_added = true;
@@ -316,8 +316,26 @@ impl App {
     }
 
     fn delete_last_word(&mut self) {
+        let finished_word = self.morse.ends_with("/ ");
+        let last_word = self.morse.trim_end_matches(['/', ' ']);
+        let last_word = last_word
+            .rsplit_once("/ ")
+            .map_or(last_word, |(_, word)| word);
+        let committed_morse = last_word
+            .strip_suffix(&self.pending_morse)
+            .unwrap_or(last_word);
+        let decoded_chars = committed_morse
+            .split_whitespace()
+            .filter(|sequence| decode(sequence).is_some())
+            .count();
+
+        if finished_word {
+            self.text.pop();
+        }
+        for _ in 0..decoded_chars {
+            self.text.pop();
+        }
         delete_last_word(&mut self.morse, "/ ");
-        delete_last_word(&mut self.text, " ");
         self.pending_morse.clear();
         self.last_signal_ended_at = None;
         self.letter_gap_added = false;
@@ -325,9 +343,7 @@ impl App {
 
     fn displayed_text(&self) -> String {
         let mut text = self.text.clone();
-        if !self.pending_morse.is_empty() {
-            text.push(decode(&self.pending_morse));
-        }
+        text.extend(decode(&self.pending_morse));
         text
     }
 
@@ -429,8 +445,8 @@ impl Widget for &App {
     }
 }
 
-fn decode(morse: &str) -> char {
-    MORSE_TABLE.get(morse).copied().unwrap_or('_')
+fn decode(morse: &str) -> Option<char> {
+    MORSE_TABLE.get(morse).copied()
 }
 fn delete_last_word(text: &mut String, separator: &str) {
     let trimmed = text.trim_end_matches(|c: char| separator.contains(c));
@@ -576,6 +592,72 @@ mod tests {
         }
 
         #[test]
+        fn unknown_pending_and_finished_sequences_do_not_add_text() {
+            let mut app = app();
+            app.text.push('A');
+            app.pending_morse.push_str("......");
+            app.morse.push_str("......");
+
+            assert_eq!(app.displayed_text(), "A");
+
+            app.last_signal_ended_at = Instant::now().checked_sub(app.timing.letter_gap_threshold);
+            app.tick();
+
+            assert_eq!(app.text, "A");
+            assert_eq!(app.displayed_text(), "A");
+            assert_eq!(app.morse, "...... ");
+            assert!(app.pending_morse.is_empty());
+        }
+
+        #[test]
+        fn deleting_unknown_only_word_preserves_previous_translation() {
+            for finished in [false, true] {
+                let mut app = app();
+                app.morse = if finished {
+                    ".- / ...... / "
+                } else {
+                    ".- / ...... "
+                }
+                .into();
+                app.text = if finished { "A  " } else { "A " }.into();
+
+                app.delete_last_word();
+
+                assert_eq!(app.morse, ".- / ");
+                assert_eq!(app.text, "A ");
+            }
+        }
+
+        #[test]
+        fn deleting_pending_only_word_preserves_previous_translation() {
+            for pending in [".", "......"] {
+                let mut app = app();
+                app.morse = format!(".- / {pending}");
+                app.pending_morse = pending.into();
+                app.text = "A ".into();
+
+                app.delete_last_word();
+
+                assert_eq!(app.morse, ".- / ");
+                assert_eq!(app.text, "A ");
+                assert!(app.pending_morse.is_empty());
+            }
+        }
+
+        #[test]
+        fn deleting_word_with_known_and_unknown_sequences_removes_only_its_translation() {
+            let mut app = app();
+            app.morse = ".- / - ...... .".into();
+            app.pending_morse = ".".into();
+            app.text = "A T".into();
+
+            app.delete_last_word();
+
+            assert_eq!(app.morse, ".- / ");
+            assert_eq!(app.text, "A ");
+        }
+
+        #[test]
         fn cursor_follows_the_morse_text() {
             let mut app = app();
             app.morse.push_str(".- ");
@@ -674,55 +756,55 @@ mod tests {
         #[test]
         fn decodes_single_element_letter() {
             let result = decode(".");
-            assert_eq!(result, 'E');
+            assert_eq!(result, Some('E'));
         }
 
         #[test]
         fn decodes_multi_element_letter() {
             let result = decode(".-");
-            assert_eq!(result, 'A');
+            assert_eq!(result, Some('A'));
         }
 
         #[test]
         fn decodes_number() {
             let result = decode("-----");
-            assert_eq!(result, '0');
+            assert_eq!(result, Some('0'));
         }
 
         #[test]
         fn decodes_punctuation() {
             let result = decode("--..--");
-            assert_eq!(result, ',');
+            assert_eq!(result, Some(','));
         }
 
         #[test]
-        fn incomplete_sequence_returns_placeholder() {
+        fn incomplete_sequence_returns_none() {
             let result = decode("--..-");
-            assert_eq!(result, '_');
+            assert_eq!(result, None);
         }
 
         #[test]
-        fn unknown_sequence_returns_placeholder() {
+        fn unknown_sequence_returns_none() {
             let result = decode("......");
-            assert_eq!(result, '_');
+            assert_eq!(result, None);
         }
 
         #[test]
-        fn empty_input_returns_placeholder() {
+        fn empty_input_returns_none() {
             let result = decode("");
-            assert_eq!(result, '_');
+            assert_eq!(result, None);
         }
 
         #[test]
-        fn invalid_symbols_return_placeholder() {
+        fn invalid_symbols_return_none() {
             let result = decode("abc");
-            assert_eq!(result, '_');
+            assert_eq!(result, None);
         }
 
         #[test]
         fn decodes_word_separator() {
             let result = decode("/");
-            assert_eq!(result, ' ');
+            assert_eq!(result, Some(' '));
         }
     }
 
