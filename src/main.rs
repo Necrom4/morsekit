@@ -414,7 +414,16 @@ impl Widget for &App {
         let [top, bottom] = layout.areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
-        let morse_title = Line::from(" MORSE ".bold());
+        let morse_title = if let Keying::Down { since } = self.keying {
+            let fraction =
+                (since.elapsed().as_secs_f64() / self.timing.dah_threshold.as_secs_f64()).min(1.0);
+            let filled = (fraction * 8.0) as usize;
+            let meter = format!(" {}{} ", "█".repeat(filled), "░".repeat(8 - filled));
+            let label = if fraction >= 1.0 { " DAH " } else { " DIT " };
+            Line::from(vec![" MORSE ".bold(), meter.cyan(), label.yellow().bold()])
+        } else {
+            Line::from(" MORSE ".bold())
+        };
         let block_top = Block::bordered()
             .title(morse_title.left_aligned())
             .title(title.centered())
