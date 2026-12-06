@@ -465,18 +465,20 @@ impl Widget for &App {
         } else {
             (left.cyan().dim(), right.cyan())
         };
+        let left_label = if pressing { "" } else { label };
+        let right_label = if pressing { label } else { "" };
         let meter = Line::from(vec![
+            "─".into(),
+            "─".repeat(8 - left_label.len()).into(),
+            left_label.yellow().bold(),
             " ".into(),
-            format!("{:>8}", if pressing { "" } else { label })
-                .yellow()
-                .bold(),
             left,
             "│".into(),
             right,
-            format!("{:<8}", if pressing { label } else { "" })
-                .yellow()
-                .bold(),
             " ".into(),
+            right_label.yellow().bold(),
+            "─".repeat(8 - right_label.len()).into(),
+            "─".into(),
         ]);
         let morse_title = Line::from(" MORSE ".bold());
         let block_top = Block::bordered()
@@ -754,7 +756,10 @@ mod tests {
 
         #[test]
         fn idle_keying_shows_empty_meter() {
-            assert!(render_text(MIN_WIDTH, MIN_HEIGHT).contains("░░░░░░░░"));
+            assert!(
+                render_text(MIN_WIDTH, MIN_HEIGHT)
+                    .contains("───────── ░░░░░░░░│░░░░░░░░ ─────────")
+            );
         }
 
         #[test]
@@ -767,14 +772,15 @@ mod tests {
                 letter_ended: false,
             };
             let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(letter.contains("LETTER ░░░░░░░█│░░░░░░░░"));
+            assert!(letter.contains("LETTER  ░░░░░░░█│░░░░░░░░"));
+            assert!(letter.contains("░░░░░░░░ ─────────"));
 
             app.keying = Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(20),
                 letter_ended: true,
             };
             let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(word.contains("WORD ░░░█████│░░░░░░░░"));
+            assert!(word.contains("WORD  ░░░█████│░░░░░░░░"));
         }
 
         #[test]
@@ -785,7 +791,8 @@ mod tests {
                 since: Instant::now() - Duration::from_secs(5),
             };
             let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
+            assert!(rendered.contains("░░░░░░░░│████░░░░  DIT"));
+            assert!(rendered.contains("───────── ░░░░░░░░"));
         }
 
         #[test]
