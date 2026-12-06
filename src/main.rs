@@ -420,13 +420,21 @@ impl Widget for &App {
             .title(title.centered())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
+        let inner_top = block_top.inner(top);
         let mut morse = Line::from(self.morse.as_str());
+        morse.push_span(CURSOR);
+        let morse_lines = Paragraph::new(morse.clone())
+            .wrap(Wrap { trim: true })
+            .line_count(inner_top.width);
+        let morse_scroll = bottom_scroll(morse_lines, inner_top.height);
+        morse = Line::from(self.morse.as_str());
         if self.cursor_visible() {
             morse.push_span(CURSOR);
         }
         Paragraph::new(morse)
             .left_aligned()
             .wrap(Wrap { trim: true })
+            .scroll((morse_scroll, 0))
             .block(block_top)
             .render(top, buf);
 
@@ -450,12 +458,24 @@ impl Widget for &App {
             .title_bottom(instructions.centered())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
-        Paragraph::new(self.displayed_text())
+        let inner_bottom = block_bottom.inner(bottom);
+        let text = self.displayed_text();
+        let text_lines = Paragraph::new(text.as_str())
+            .wrap(Wrap { trim: true })
+            .line_count(inner_bottom.width);
+        Paragraph::new(text)
             .left_aligned()
             .wrap(Wrap { trim: true })
+            .scroll((bottom_scroll(text_lines, inner_bottom.height), 0))
             .block(block_bottom)
             .render(bottom, buf);
     }
+}
+
+fn bottom_scroll(lines: usize, height: u16) -> u16 {
+    lines
+        .saturating_sub(usize::from(height))
+        .min(u16::MAX as usize) as u16
 }
 
 fn decode(morse: &str) -> char {
@@ -719,6 +739,51 @@ mod tests {
                 .unwrap();
 
             assert!(!render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains(CURSOR));
+        }
+
+        #[test]
+        fn overflowing_panels_show_the_latest_wrapped_lines() {
+            let mut app = app();
+            app.morse = format!("{} -", ".".repeat(usize::from(MIN_WIDTH) - 4));
+            app.text = format!("{} END", "A".repeat(usize::from(MIN_WIDTH) - 4));
+
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rows[2].contains(&format!("-{CURSOR}")));
+            assert!(rows[7].contains("END"));
+            assert!(!rows[2].contains('.'));
+            assert!(!rows[7].contains('A'));
+        }
+
+        #[test]
+        fn scroll_updates_after_resize_and_deletion() {
+            let mut app = app();
+            app.morse = format!("{} / --------", ".".repeat(usize::from(MIN_WIDTH) - 9));
+            app.text = format!("{} ENDWORD", "A".repeat(usize::from(MIN_WIDTH) - 9));
+
+            let taller = render_rows(&app, MIN_WIDTH, MIN_HEIGHT * 2);
+            assert!(taller.iter().any(|row| row.contains("AAAA")));
+            assert!(taller.iter().any(|row| row.contains("END")));
+
+            app.delete_last_word();
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rows[2].contains('.'));
+            assert!(rows[7].contains('A'));
+            assert!(!rows.iter().any(|row| row.contains("END")));
+        }
+
+        #[test]
+        fn blinking_cursor_does_not_change_scroll_position() {
+            let mut app = app();
+            app.morse = ".".repeat(usize::from(MIN_WIDTH) - 4);
+            let visible = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            app.cursor_blink_started_at = Instant::now()
+                .checked_sub(CURSOR_BLINK_INTERVAL + CURSOR_BLINK_INTERVAL / 2)
+                .unwrap();
+            let hidden = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+
+            assert!(visible[2].contains(CURSOR));
+            assert!(!hidden[2].contains('.'));
+            assert!(!hidden[2].contains(CURSOR));
         }
     }
 
