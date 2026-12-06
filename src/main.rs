@@ -213,6 +213,7 @@ struct App {
     pitch: f32,
     too_small: bool,
     copied_at: Option<Instant>,
+    deleted_at: Option<Instant>,
     cursor_blink_started_at: Instant,
     exit: bool,
 }
@@ -230,6 +231,7 @@ impl App {
             pitch,
             too_small: false,
             copied_at: None,
+            deleted_at: None,
             cursor_blink_started_at: Instant::now(),
             exit: false,
         }
@@ -294,6 +296,7 @@ impl App {
                 KeyCode::Char(' ')
                     if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
                 {
+                    self.deleted_at = None;
                     self.keying = Keying::Down {
                         since: Instant::now(),
                     };
@@ -308,6 +311,7 @@ impl App {
                     if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
                 {
                     self.delete_last_word();
+                    self.deleted_at = Some(Instant::now());
                     self.restart_cursor_blink();
                 }
                 KeyCode::Char('y') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -447,14 +451,28 @@ impl Widget for &App {
         } else {
             "░".repeat(8)
         };
+        let deletion_elapsed = self
+            .deleted_at
+            .filter(|_| matches!(self.keying, Keying::Idle))
+            .map(|at| at.elapsed())
+            .filter(|elapsed| *elapsed < Duration::from_millis(250));
+        let (left, right) = if let Some(elapsed) = deletion_elapsed {
+            let filled = (progress(elapsed, Duration::from_millis(100)) * 8.0) as usize;
+            (
+                format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled)).red(),
+                format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled)).red(),
+            )
+        } else {
+            (left.cyan().dim(), right.cyan())
+        };
         let meter = Line::from(vec![
             " ".into(),
             format!("{:>8}", if pressing { "" } else { label })
                 .yellow()
                 .bold(),
-            left.cyan().dim(),
+            left,
             "│".into(),
-            right.cyan(),
+            right,
             format!("{:<8}", if pressing { label } else { "" })
                 .yellow()
                 .bold(),
@@ -768,6 +786,26 @@ mod tests {
             };
             let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
+        }
+
+        #[test]
+        fn deleting_flashes_the_meter_red() {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+            use ratatui::style::Color;
+
+            let mut app = app();
+            app.handle_key_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            app.deleted_at = Some(Instant::now() - Duration::from_millis(150));
+            let area = Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT);
+            let mut buffer = Buffer::empty(area);
+            app.render(area, &mut buffer);
+            let meter: Vec<_> = buffer
+                .content()
+                .iter()
+                .filter(|cell| cell.symbol() == "█" && cell.fg == Color::Red)
+                .collect();
+            assert_eq!(meter.len(), 16);
+            assert!(meter.iter().all(|cell| cell.fg == Color::Red));
         }
 
         #[test]
