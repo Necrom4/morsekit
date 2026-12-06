@@ -424,35 +424,42 @@ impl Widget for &App {
                 since,
                 letter_ended: false,
             } => (
-                progress(since.elapsed(), self.timing.letter_gap_threshold),
+                progress(since.elapsed(), self.timing.word_gap_threshold),
                 " LETTER ",
             ),
             Keying::Waiting {
                 since,
                 letter_ended: true,
             } => (
-                progress(
-                    since
-                        .elapsed()
-                        .saturating_sub(self.timing.letter_gap_threshold),
-                    self.timing
-                        .word_gap_threshold
-                        .saturating_sub(self.timing.letter_gap_threshold),
-                ),
+                progress(since.elapsed(), self.timing.word_gap_threshold),
                 " WORD ",
             ),
         };
         let filled = (fraction * 8.0) as usize;
-        let meter = format!(" {}{} ", "█".repeat(filled), "░".repeat(8 - filled));
-        let meter = if matches!(self.keying, Keying::Down { .. }) {
-            meter.cyan()
+        let pressing = matches!(self.keying, Keying::Down { .. });
+        let left = if matches!(self.keying, Keying::Waiting { .. }) {
+            format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled))
         } else {
-            meter.cyan().dim()
+            "░".repeat(8)
         };
-        let morse_title = Line::from(vec![" MORSE ".bold(), meter, label.yellow().bold()]);
+        let right = if pressing {
+            format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled))
+        } else {
+            "░".repeat(8)
+        };
+        let meter = Line::from(vec![
+            " ".into(),
+            left.cyan().dim(),
+            "│".into(),
+            right.cyan(),
+            " ".into(),
+        ]);
+        let morse_title = Line::from(" MORSE ".bold());
         let block_top = Block::bordered()
             .title(morse_title.left_aligned())
             .title(title.centered())
+            .title_bottom(meter.centered())
+            .title_bottom(Line::from(label.yellow().bold()).right_aligned())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
         let inner_top = block_top.inner(top);
@@ -737,14 +744,28 @@ mod tests {
                 letter_ended: false,
             };
             let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(letter.contains("████░░░░  LETTER"));
+            assert!(letter.contains("░░░░░░░█│░░░░░░░░"));
+            assert!(letter.contains("LETTER"));
 
             app.keying = Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(20),
                 letter_ended: true,
             };
             let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(word.contains("████░░░░  WORD"));
+            assert!(word.contains("░░░█████│░░░░░░░░"));
+            assert!(word.contains("WORD"));
+        }
+
+        #[test]
+        fn meter_grows_right_during_key_press() {
+            let mut app = app();
+            app.timing.dah_threshold = Duration::from_secs(10);
+            app.keying = Keying::Down {
+                since: Instant::now() - Duration::from_secs(5),
+            };
+            let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rendered.contains("░░░░░░░░│████░░░░"));
+            assert!(rendered.contains("DIT"));
         }
 
         #[test]
