@@ -213,6 +213,8 @@ struct App {
     pitch: f32,
     too_small: bool,
     copied_at: Option<Instant>,
+    deleted_at: Option<Instant>,
+    word_gap_at: Option<Instant>,
     cursor_blink_started_at: Instant,
     exit: bool,
 }
@@ -230,6 +232,8 @@ impl App {
             pitch,
             too_small: false,
             copied_at: None,
+            deleted_at: None,
+            word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
             exit: false,
         }
@@ -279,6 +283,7 @@ impl App {
                 self.morse.push_str("/ ");
                 self.text.push(' ');
                 self.keying = Keying::Idle;
+                self.word_gap_at = Some(Instant::now());
             }
         }
     }
@@ -294,6 +299,8 @@ impl App {
                 KeyCode::Char(' ')
                     if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
                 {
+                    self.deleted_at = None;
+                    self.word_gap_at = None;
                     self.keying = Keying::Down {
                         since: Instant::now(),
                     };
@@ -308,6 +315,8 @@ impl App {
                     if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
                 {
                     self.delete_last_word();
+                    self.deleted_at = Some(Instant::now());
+                    self.word_gap_at = None;
                     self.restart_cursor_blink();
                 }
                 KeyCode::Char('y') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -414,10 +423,83 @@ impl Widget for &App {
         let [top, bottom] = layout.areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
+        let word_gap_visible = self
+            .word_gap_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+        let (fraction, label) = match self.keying {
+            Keying::Idle if word_gap_visible => (1.0, " WORD "),
+            Keying::Idle => (0.0, ""),
+            Keying::Down { since } => {
+                let fraction = progress(since.elapsed(), self.timing.dah_threshold);
+                (fraction, if fraction >= 1.0 { " DAH " } else { " DIT " })
+            }
+            Keying::Waiting {
+                since,
+                letter_ended: false,
+            } => (
+                progress(since.elapsed(), self.timing.word_gap_threshold),
+                "",
+            ),
+            Keying::Waiting {
+                since,
+                letter_ended: true,
+            } => (
+                progress(since.elapsed(), self.timing.word_gap_threshold),
+                " LETTER ",
+            ),
+        };
+        let filled = (fraction * 8.0) as usize;
+        let pressing = matches!(self.keying, Keying::Down { .. });
+        let left = if matches!(self.keying, Keying::Waiting { .. })
+            || matches!(self.keying, Keying::Idle) && word_gap_visible
+        {
+            format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled))
+        } else {
+            "░".repeat(8)
+        };
+        let right = if pressing {
+            format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled))
+        } else {
+            "░".repeat(8)
+        };
+        let deletion_elapsed = self
+            .deleted_at
+            .filter(|_| matches!(self.keying, Keying::Idle))
+            .map(|at| at.elapsed())
+            .filter(|elapsed| *elapsed < Duration::from_millis(250));
+        let (left, right) = if let Some(elapsed) = deletion_elapsed {
+            let filled = (progress(elapsed, Duration::from_millis(50)) * 8.0) as usize;
+            (
+                format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled)).red(),
+                format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled)).red(),
+            )
+        } else {
+            (left.cyan().dim(), right.cyan())
+        };
+        let left_label = if pressing { "" } else { label };
+        let right_label = if pressing { label } else { "" };
+        let meter = Line::from(vec![
+            "─".into(),
+            "─"
+                .repeat(8 - left_label.len() + usize::from(!left_label.is_empty()))
+                .into(),
+            left_label.yellow().bold(),
+            if left_label.is_empty() { " " } else { "" }.into(),
+            left,
+            "│".into(),
+            right,
+            if right_label.is_empty() { " " } else { "" }.into(),
+            right_label.yellow().bold(),
+            "─"
+                .repeat(8 - right_label.len() + usize::from(!right_label.is_empty()))
+                .into(),
+            "─".into(),
+        ]);
         let morse_title = Line::from(" MORSE ".bold());
         let block_top = Block::bordered()
             .title(morse_title.left_aligned())
             .title(title.centered())
+            .title_bottom(meter.centered())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
         let inner_top = block_top.inner(top);
@@ -469,6 +551,14 @@ impl Widget for &App {
             .scroll((bottom_scroll(text_lines, inner_bottom.height), 0))
             .block(block_bottom)
             .render(bottom, buf);
+    }
+}
+
+fn progress(elapsed: Duration, threshold: Duration) -> f64 {
+    if threshold.is_zero() {
+        1.0
+    } else {
+        (elapsed.as_secs_f64() / threshold.as_secs_f64()).min(1.0)
     }
 }
 
@@ -615,12 +705,12 @@ mod tests {
 
     mod layout {
         use super::super::{
-            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, MIN_HEIGHT,
-            MIN_WIDTH, Timing, is_too_small,
+            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, Keying, MIN_HEIGHT,
+            MIN_WIDTH, Timing, is_too_small, progress,
         };
         use clap::Parser;
         use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
 
         fn app() -> App {
             let args = Args::try_parse_from(["morsekit"]).expect("defaults should parse");
@@ -677,6 +767,87 @@ mod tests {
                 "Space to sign | Backspace to delete a word | Ctrl-Y to copy | Esc to quit"
             ));
             assert!(!text.contains("too small"));
+        }
+
+        #[test]
+        fn idle_keying_shows_empty_meter() {
+            assert!(
+                render_text(MIN_WIDTH, MIN_HEIGHT)
+                    .contains("───────── ░░░░░░░░│░░░░░░░░ ─────────")
+            );
+        }
+
+        #[test]
+        fn meter_shows_letter_and_word_gap_progress() {
+            let mut app = app();
+            app.timing.letter_gap_threshold = Duration::from_secs(10);
+            app.timing.word_gap_threshold = Duration::from_secs(30);
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(5),
+                letter_ended: false,
+            };
+            let within_letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(within_letter.contains("───────── ░░░░░░░█│░░░░░░░░"));
+            assert!(!within_letter.contains("LETTER"));
+            assert!(!within_letter.contains("WORD"));
+
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(20),
+                letter_ended: true,
+            };
+            let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(letter.contains("LETTER ░░░█████│░░░░░░░░"));
+
+            app.keying = Keying::Waiting {
+                since: Instant::now() - Duration::from_secs(31),
+                letter_ended: true,
+            };
+            app.tick();
+            let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(word.contains("WORD ████████│░░░░░░░░"));
+            app.word_gap_at = Some(Instant::now() - Duration::from_secs(1));
+            assert!(!render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains("WORD"));
+        }
+
+        #[test]
+        fn meter_grows_right_during_key_press() {
+            let mut app = app();
+            app.timing.dah_threshold = Duration::from_secs(10);
+            app.keying = Keying::Down {
+                since: Instant::now() - Duration::from_secs(5),
+            };
+            let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
+            assert!(rendered.contains("───────── ░░░░░░░░"));
+        }
+
+        #[test]
+        fn deleting_flashes_the_meter_red() {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+            use ratatui::style::Color;
+
+            let mut app = app();
+            app.handle_key_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            app.deleted_at = Some(Instant::now() - Duration::from_millis(150));
+            let area = Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT);
+            let mut buffer = Buffer::empty(area);
+            app.render(area, &mut buffer);
+            let meter: Vec<_> = buffer
+                .content()
+                .iter()
+                .filter(|cell| cell.symbol() == "█" && cell.fg == Color::Red)
+                .collect();
+            assert_eq!(meter.len(), 16);
+            assert!(meter.iter().all(|cell| cell.fg == Color::Red));
+        }
+
+        #[test]
+        fn meter_progress_is_bounded_and_handles_equal_gap_thresholds() {
+            assert_eq!(
+                progress(Duration::from_secs(2), Duration::from_secs(1)),
+                1.0
+            );
+            assert_eq!(progress(Duration::ZERO, Duration::ZERO), 1.0);
         }
 
         #[test]
