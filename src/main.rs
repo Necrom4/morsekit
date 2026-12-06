@@ -480,15 +480,19 @@ impl Widget for &App {
         let right_label = if pressing { label } else { "" };
         let meter = Line::from(vec![
             "─".into(),
-            "─".repeat(8 - left_label.len()).into(),
+            "─"
+                .repeat(8 - left_label.len() + usize::from(!left_label.is_empty()))
+                .into(),
             left_label.yellow().bold(),
-            " ".into(),
+            if left_label.is_empty() { " " } else { "" }.into(),
             left,
             "│".into(),
             right,
-            " ".into(),
+            if right_label.is_empty() { " " } else { "" }.into(),
             right_label.yellow().bold(),
-            "─".repeat(8 - right_label.len()).into(),
+            "─"
+                .repeat(8 - right_label.len() + usize::from(!right_label.is_empty()))
+                .into(),
             "─".into(),
         ]);
         let morse_title = Line::from(" MORSE ".bold());
@@ -792,7 +796,7 @@ mod tests {
                 letter_ended: true,
             };
             let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(letter.contains("LETTER  ░░░█████│░░░░░░░░"));
+            assert!(letter.contains("LETTER ░░░█████│░░░░░░░░"));
 
             app.keying = Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(31),
@@ -800,7 +804,7 @@ mod tests {
             };
             app.tick();
             let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(word.contains("WORD  ████████│░░░░░░░░"));
+            assert!(word.contains("WORD ████████│░░░░░░░░"));
             app.word_gap_at = Some(Instant::now() - Duration::from_secs(1));
             assert!(!render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains("WORD"));
         }
@@ -813,7 +817,7 @@ mod tests {
                 since: Instant::now() - Duration::from_secs(5),
             };
             let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(rendered.contains("░░░░░░░░│████░░░░  DIT"));
+            assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
             assert!(rendered.contains("───────── ░░░░░░░░"));
         }
 
