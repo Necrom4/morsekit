@@ -457,7 +457,7 @@ impl Widget for &App {
             .map(|at| at.elapsed())
             .filter(|elapsed| *elapsed < Duration::from_millis(250));
         let (left, right) = if let Some(elapsed) = deletion_elapsed {
-            let filled = (progress(elapsed, Duration::from_millis(100)) * 8.0) as usize;
+            let filled = (progress(elapsed, Duration::from_millis(50)) * 8.0) as usize;
             (
                 format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled)).red(),
                 format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled)).red(),
