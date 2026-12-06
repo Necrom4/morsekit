@@ -38,6 +38,16 @@ cd morsekit
 cargo run --release
 ```
 
+## Usage
+
+1. Run `morsekit`.
+
+   > [!TIP] Configuration
+   > See `morsekit --help` to configure WPM, pitch and more.
+
+2. Press the Space bar to start keying.
+3. Your input appears in the upper box, and its translation in the bottom one.
+
 ## Roadmap
 
 - [ ] Text -> Morse translation.
