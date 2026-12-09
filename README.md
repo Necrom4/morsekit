@@ -7,8 +7,11 @@ A terminal Morse code keyer with live translation.
 ## Features
 
 - Live morse keying with audio feedback.
-- Live translation of keyed input.
-- Copy result.
+- Live Morse -> Text and Text -> Morse translation (switch anytime with `Tab`, or launch with `--mode text`).
+- Paste Morse code or plain text directly into the active input panel.
+- Play back translated Morse code audio (`Enter` / `Ctrl-P`).
+- CLI one-shot translation (`--encode` / `--decode`).
+- Copy result (`Ctrl-Y`).
 
 ## Requirements
 
@@ -40,18 +43,19 @@ cargo run --release
 
 ## Usage
 
-1. Run `morsekit`.
+1. Run `morsekit` (or `morsekit --mode text` to start in Text -> Morse mode).
 
 > [!TIP]
-> See `morsekit --help` to configure WPM, pitch and more.
+> See `morsekit --help` to configure WPM, pitch, mode, or use `--encode` / `--decode` for one-shot CLI translation.
 
-2. Press the Space bar to start keying.
+2. Press the Space bar to start keying in Morse -> Text mode, or press `Tab` to switch to Text -> Morse mode and type directly.
 3. Your input appears in the upper box, and its translation in the bottom one.
+4. In Text -> Morse mode, press `Enter` (or `Ctrl-P`) to play back the translated Morse audio.
 
 ## Roadmap
 
-- [ ] Text -> Morse translation.
-- [ ] Play audio of morse translation result.
+- [x] Text -> Morse translation.
+- [x] Play audio of morse translation result.
 - [ ] Morse code table pop up.
 - [ ] Double paddle input.
 - [ ] CLI translation and modes.
