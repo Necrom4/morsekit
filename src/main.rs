@@ -1,4 +1,8 @@
+mod input;
+mod translation;
+
 use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
+use input::{InputState, Keying, TextEdit};
 use ratatui::{
     DefaultTerminal, Frame,
     buffer::Buffer,
@@ -20,11 +24,10 @@ use ratatui::{
 };
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::SineWave};
 use std::{
-    collections::HashMap,
     io,
-    sync::LazyLock,
     time::{Duration, Instant},
 };
+use translation::{decode_morse, encode_text};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -40,71 +43,6 @@ const MILLIS_PER_MINUTE: u64 = 60_000;
 const DITS_PER_STANDARD_WORD: u64 = 50;
 const MIN_WPM: u64 = 1;
 const MAX_DIT_MILLIS: u64 = MILLIS_PER_MINUTE / (DITS_PER_STANDARD_WORD * MIN_WPM);
-
-static MORSE_TABLE: LazyLock<HashMap<&str, char>> = LazyLock::new(|| {
-    HashMap::from([
-        // Letters
-        (".-", 'A'),
-        ("-...", 'B'),
-        ("-.-.", 'C'),
-        ("-..", 'D'),
-        (".", 'E'),
-        ("..-.", 'F'),
-        ("--.", 'G'),
-        ("....", 'H'),
-        ("..", 'I'),
-        (".---", 'J'),
-        ("-.-", 'K'),
-        (".-..", 'L'),
-        ("--", 'M'),
-        ("-.", 'N'),
-        ("---", 'O'),
-        (".--.", 'P'),
-        ("--.-", 'Q'),
-        (".-.", 'R'),
-        ("...", 'S'),
-        ("-", 'T'),
-        ("..-", 'U'),
-        ("...-", 'V'),
-        (".--", 'W'),
-        ("-..-", 'X'),
-        ("-.--", 'Y'),
-        ("--..", 'Z'),
-        // Figures
-        ("-----", '0'),
-        (".----", '1'),
-        ("..---", '2'),
-        ("...--", '3'),
-        ("....-", '4'),
-        (".....", '5'),
-        ("-....", '6'),
-        ("--...", '7'),
-        ("---..", '8'),
-        ("----.", '9'),
-        // Punctuation
-        (".-.-.-", '.'),
-        ("--..--", ','),
-        ("---...", ':'),
-        ("..--..", '?'),
-        (".----.", '\''),
-        ("-....-", '-'),
-        ("-..-.", '/'),
-        ("-.--.", '('),
-        ("-.--.-", ')'),
-        (".-..-.", '"'),
-        ("-...-", '='),
-        (".-.-.", '+'),
-        (".--.-.", '@'),
-        ("-.-.--", '!'),
-        ("-.-.-.", ';'),
-        (".-...", '&'),
-        // Word separator
-        ("/", ' '),
-    ])
-});
-
-static CHAR_TO_MORSE: LazyLock<HashMap<char, &'static str>> =
-    LazyLock::new(|| MORSE_TABLE.iter().map(|(&code, &ch)| (ch, code)).collect());
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Mode {
@@ -241,13 +179,6 @@ fn is_too_small(width: u16, height: u16) -> bool {
     width < MIN_WIDTH || height < MIN_HEIGHT
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Keying {
-    Idle,
-    Down { since: Instant },
-    Waiting { since: Instant, letter_ended: bool },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlaybackStep {
     Dit,
@@ -291,16 +222,19 @@ impl Playback {
     fn current_step(&self) -> PlaybackStep {
         self.steps[self.index]
     }
+
+    fn advance(&mut self) -> Option<PlaybackStep> {
+        let next = *self.steps.get(self.index + 1)?;
+        self.index += 1;
+        self.step_started_at = Instant::now();
+        Some(next)
+    }
 }
 
 struct App {
     timing: Timing,
-    mode: Mode,
+    input: InputState,
     can_switch_mode: bool,
-    pending_morse: String,
-    morse: String,
-    text: String,
-    keying: Keying,
     playback: Option<Playback>,
     // audio
     active_tone: Option<Player>,
@@ -315,15 +249,17 @@ struct App {
 }
 
 impl App {
-    fn new(timing: Timing, audio_device: Option<MixerDeviceSink>, pitch: f32) -> Self {
+    fn new(
+        mode: Mode,
+        can_switch_mode: bool,
+        timing: Timing,
+        audio_device: Option<MixerDeviceSink>,
+        pitch: f32,
+    ) -> Self {
         Self {
             timing,
-            mode: Mode::MorseToText,
-            can_switch_mode: true,
-            pending_morse: String::new(),
-            morse: String::new(),
-            text: String::new(),
-            keying: Keying::Idle,
+            input: InputState::new(mode),
+            can_switch_mode,
             playback: None,
             active_tone: None,
             audio_device,
@@ -335,12 +271,6 @@ impl App {
             cursor_blink_started_at: Instant::now(),
             exit: false,
         }
-    }
-
-    fn with_mode(mut self, mode: Mode, can_switch_mode: bool) -> Self {
-        self.mode = mode;
-        self.can_switch_mode = can_switch_mode;
-        self
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
@@ -370,78 +300,20 @@ impl App {
     }
 
     fn handle_paste(&mut self, pasted: &str) {
-        if self.too_small || matches!(self.keying, Keying::Down { .. }) {
+        if self.too_small || matches!(self.input.keying(), Keying::Down { .. }) {
             return;
         }
-        match self.mode {
-            Mode::MorseToText => self.paste_morse(pasted),
-            Mode::TextToMorse => self.paste_text(pasted),
-        }
-    }
-
-    fn paste_morse(&mut self, pasted: &str) {
-        let tokens = normalize_morse_tokens(pasted);
-        if tokens.is_empty() {
-            return;
-        }
-        self.stop_tone();
-        if !self.pending_morse.is_empty() {
-            self.text.push(decode(&self.pending_morse));
-            self.pending_morse.clear();
-            self.morse.push(' ');
-        }
-        self.keying = Keying::Idle;
-        self.word_gap_at = None;
-        self.deleted_at = None;
-
-        if !self.morse.is_empty() {
-            if !self.morse.ends_with(' ') {
-                self.morse.push(' ');
-            }
-            if !self.text.ends_with(' ') {
-                self.morse.push_str("/ ");
-                self.text.push(' ');
-            }
-        }
-
-        for token in &tokens {
-            self.morse.push_str(token);
-            self.morse.push(' ');
-            self.text.push(decode(token));
-        }
-        self.restart_cursor_blink();
-    }
-
-    fn paste_text(&mut self, pasted: &str) {
-        let mut sanitized = String::new();
-        let mut prev_cr = false;
-        for ch in pasted.chars() {
-            if ch == '\r' {
-                sanitized.push(' ');
-                prev_cr = true;
-            } else if ch == '\n' {
-                if !prev_cr {
-                    sanitized.push(' ');
+        match &mut self.input {
+            InputState::Keying(input) => {
+                if input.paste(pasted) {
+                    self.stop_tone();
+                    self.word_gap_at = None;
+                    self.deleted_at = None;
+                    self.restart_cursor_blink();
                 }
-                prev_cr = false;
-            } else if ch == '\t' {
-                sanitized.push(' ');
-                prev_cr = false;
-            } else if !ch.is_control() {
-                sanitized.push(ch);
-                prev_cr = false;
-            } else {
-                prev_cr = false;
             }
+            InputState::Typing(_) => self.edit_text(TextEdit::Paste(pasted)),
         }
-        if sanitized.is_empty() {
-            return;
-        }
-        self.stop_playback();
-        self.deleted_at = None;
-        self.text.push_str(&sanitized);
-        self.morse = encode_text(&self.text);
-        self.restart_cursor_blink();
     }
 
     fn start_tone(&mut self) {
@@ -462,9 +334,15 @@ impl App {
         }
     }
 
-    fn start_playback(&mut self) {
-        self.stop_playback();
-        let steps = playback_steps(&self.morse);
+    fn toggle_playback(&mut self) {
+        if self.playback.is_some() {
+            self.stop_playback();
+            return;
+        }
+        let InputState::Typing(input) = &self.input else {
+            return;
+        };
+        let steps = playback_steps(input.morse());
         if steps.is_empty() {
             return;
         }
@@ -484,79 +362,29 @@ impl App {
     }
 
     fn toggle_mode(&mut self) {
-        if !self.can_switch_mode {
+        if !self.can_switch_mode || matches!(self.input.keying(), Keying::Down { .. }) {
             return;
         }
-        match self.mode {
-            Mode::MorseToText => {
-                self.stop_tone();
-                if !self.pending_morse.is_empty() {
-                    self.text.push(decode(&self.pending_morse));
-                    self.pending_morse.clear();
-                }
-                self.keying = Keying::Idle;
-                self.word_gap_at = None;
-                self.deleted_at = None;
-                self.morse = encode_text(&self.text);
-                self.mode = Mode::TextToMorse;
-            }
-            Mode::TextToMorse => {
-                self.stop_playback();
-                self.deleted_at = None;
-                self.morse = encode_text(&self.text);
-                if !self.morse.is_empty() && !self.morse.ends_with(' ') {
-                    self.morse.push(' ');
-                }
-                self.mode = Mode::MorseToText;
-            }
-        }
+        self.stop_playback();
+        self.input.toggle();
+        self.word_gap_at = None;
+        self.deleted_at = None;
         self.restart_cursor_blink();
     }
 
     fn tick(&mut self) {
-        match self.mode {
-            Mode::MorseToText => {
-                if let Keying::Waiting {
-                    since,
-                    letter_ended,
-                } = self.keying
-                {
-                    let gap = since.elapsed();
-                    if !letter_ended && gap >= self.timing.letter_gap_threshold {
-                        self.text.push(decode(&self.pending_morse));
-                        self.pending_morse.clear();
-                        self.morse.push(' ');
-                        self.keying = Keying::Waiting {
-                            since,
-                            letter_ended: true,
-                        };
-                    }
-                    if gap >= self.timing.word_gap_threshold {
-                        self.morse.push_str("/ ");
-                        self.text.push(' ');
-                        self.keying = Keying::Idle;
-                        self.word_gap_at = Some(Instant::now());
-                    }
-                }
+        if let InputState::Keying(input) = &mut self.input {
+            if input.tick(self.timing) {
+                self.word_gap_at = Some(Instant::now());
             }
-            Mode::TextToMorse => {
-                if let Some(playback) = &mut self.playback {
-                    let duration = playback.current_step().duration(self.timing.dit);
-                    if playback.step_started_at.elapsed() >= duration {
-                        playback.index += 1;
-                        if playback.index >= playback.steps.len() {
-                            self.stop_playback();
-                        } else {
-                            let is_tone = playback.current_step().is_tone();
-                            playback.step_started_at = Instant::now();
-                            if is_tone {
-                                self.start_tone();
-                            } else {
-                                self.stop_tone();
-                            }
-                        }
-                    }
-                }
+        } else if let Some(playback) = &mut self.playback
+            && playback.step_started_at.elapsed()
+                >= playback.current_step().duration(self.timing.dit)
+        {
+            match playback.advance() {
+                Some(step) if step.is_tone() => self.start_tone(),
+                Some(_) => self.stop_tone(),
+                None => self.stop_playback(),
             }
         }
     }
@@ -576,7 +404,7 @@ impl App {
                     self.copy_output();
                     return;
                 }
-                KeyCode::Tab if !self.too_small && !matches!(self.keying, Keying::Down { .. }) => {
+                KeyCode::Tab if !self.too_small => {
                     self.toggle_mode();
                     return;
                 }
@@ -584,58 +412,42 @@ impl App {
             }
         }
 
-        match self.mode {
+        match self.input.mode() {
             Mode::MorseToText => self.handle_morse_to_text_key(key_event),
             Mode::TextToMorse => self.handle_text_to_morse_key(key_event),
         }
     }
 
     fn handle_morse_to_text_key(&mut self, key_event: KeyEvent) {
-        match key_event.kind {
-            KeyEventKind::Press => match key_event.code {
-                KeyCode::Char(' ')
-                    if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
-                {
+        let keying_down = matches!(self.input.keying(), Keying::Down { .. });
+        let InputState::Keying(input) = &mut self.input else {
+            return;
+        };
+        match (key_event.kind, key_event.code) {
+            (KeyEventKind::Release, KeyCode::Char(' ')) => {
+                if input.release(self.timing) {
+                    self.stop_tone();
+                    self.restart_cursor_blink();
+                }
+            }
+            (KeyEventKind::Press, code) if !keying_down && !self.too_small => match code {
+                KeyCode::Char(' ') => {
+                    input.press();
                     self.deleted_at = None;
                     self.word_gap_at = None;
-                    self.keying = Keying::Down {
-                        since: Instant::now(),
-                    };
                     self.start_tone();
                 }
-                KeyCode::Backspace
-                    if !matches!(self.keying, Keying::Down { .. }) && !self.too_small =>
-                {
-                    self.delete_last_word();
+                KeyCode::Backspace => {
+                    input.delete_word();
                     self.deleted_at = Some(Instant::now());
                     self.word_gap_at = None;
                     self.restart_cursor_blink();
                 }
-                KeyCode::Char('u')
-                    if key_event.modifiers.contains(KeyModifiers::CONTROL)
-                        && !matches!(self.keying, Keying::Down { .. })
-                        && !self.too_small =>
-                {
-                    self.clear_all();
-                }
-                _ => {}
-            },
-            KeyEventKind::Release => match key_event.code {
-                KeyCode::Char(' ') if let Keying::Down { since } = self.keying => {
-                    let signal_ended_at = Instant::now();
-                    self.stop_tone();
-                    let duration = signal_ended_at - since;
-                    let signal = if duration < self.timing.dah_threshold {
-                        '.'
-                    } else {
-                        '-'
-                    };
-                    self.pending_morse.push(signal);
-                    self.morse.push(signal);
-                    self.keying = Keying::Waiting {
-                        since: signal_ended_at,
-                        letter_ended: false,
-                    };
+                KeyCode::Char('u') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input.clear();
+                    self.stop_playback();
+                    self.word_gap_at = None;
+                    self.deleted_at = Some(Instant::now());
                     self.restart_cursor_blink();
                 }
                 _ => {}
@@ -645,112 +457,49 @@ impl App {
     }
 
     fn handle_text_to_morse_key(&mut self, key_event: KeyEvent) {
-        if self.too_small {
+        if self.too_small || key_event.kind == KeyEventKind::Release {
             return;
         }
-        match key_event.kind {
-            KeyEventKind::Press => match key_event.code {
-                KeyCode::Enter => {
-                    if self.playback.is_some() {
-                        self.stop_playback();
-                    } else {
-                        self.start_playback();
-                    }
-                }
-                KeyCode::Char('p') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if self.playback.is_some() {
-                        self.stop_playback();
-                    } else {
-                        self.start_playback();
-                    }
-                }
-                KeyCode::Char('w') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.stop_playback();
-                    delete_last_word(&mut self.text, " ");
-                    self.morse = encode_text(&self.text);
-                    self.deleted_at = Some(Instant::now());
-                    self.restart_cursor_blink();
-                }
-                KeyCode::Char('u') if key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.clear_all();
-                }
-                KeyCode::Backspace => {
-                    self.stop_playback();
-                    if self.text.pop().is_some() {
-                        self.morse = encode_text(&self.text);
-                    }
-                    self.deleted_at = None;
-                    self.restart_cursor_blink();
-                }
-                KeyCode::Char(c)
-                    if !key_event
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    self.stop_playback();
-                    self.deleted_at = None;
-                    self.text.push(c);
-                    self.morse = encode_text(&self.text);
-                    self.restart_cursor_blink();
-                }
-                _ => {}
-            },
-            KeyEventKind::Repeat => match key_event.code {
-                KeyCode::Backspace => {
-                    self.stop_playback();
-                    if self.text.pop().is_some() {
-                        self.morse = encode_text(&self.text);
-                    }
-                    self.deleted_at = None;
-                    self.restart_cursor_blink();
-                }
-                KeyCode::Char(c)
-                    if !key_event
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                {
-                    self.stop_playback();
-                    self.deleted_at = None;
-                    self.text.push(c);
-                    self.morse = encode_text(&self.text);
-                    self.restart_cursor_blink();
-                }
-                _ => {}
-            },
+        let press = key_event.kind == KeyEventKind::Press;
+        let control = key_event.modifiers.contains(KeyModifiers::CONTROL);
+        match key_event.code {
+            KeyCode::Enter if press => self.toggle_playback(),
+            KeyCode::Char('p') if press && control => self.toggle_playback(),
+            KeyCode::Char('w') if press && control => self.edit_text(TextEdit::DeleteWord),
+            KeyCode::Char('u') if press && control => self.edit_text(TextEdit::Clear),
+            KeyCode::Backspace => self.edit_text(TextEdit::Backspace),
+            KeyCode::Char(ch)
+                if !key_event
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.edit_text(TextEdit::Insert(ch));
+            }
             _ => {}
         }
     }
 
-    fn clear_all(&mut self) {
+    fn edit_text(&mut self, edit: TextEdit<'_>) {
+        let InputState::Typing(input) = &mut self.input else {
+            return;
+        };
+        let flash_deletion = matches!(edit, TextEdit::DeleteWord | TextEdit::Clear);
+        if !input.edit(edit) {
+            return;
+        }
         self.stop_playback();
-        self.morse.clear();
-        self.text.clear();
-        self.pending_morse.clear();
-        self.keying = Keying::Idle;
-        self.word_gap_at = None;
-        self.deleted_at = Some(Instant::now());
+        self.deleted_at = flash_deletion.then(Instant::now);
         self.restart_cursor_blink();
     }
 
-    fn delete_last_word(&mut self) {
-        delete_last_word(&mut self.morse, "/ ");
-        delete_last_word(&mut self.text, " ");
-        self.pending_morse.clear();
-        self.keying = Keying::Idle;
-    }
-
-    fn displayed_text(&self) -> String {
-        let mut text = self.text.clone();
-        if !self.pending_morse.is_empty() {
-            text.push(decode(&self.pending_morse));
-        }
-        text
-    }
-
     fn output_for_copy(&self) -> String {
-        match self.mode {
-            Mode::MorseToText => self.displayed_text().trim().to_string(),
-            Mode::TextToMorse => self.morse.trim_end_matches([' ', '/']).trim().to_string(),
+        match &self.input {
+            InputState::Keying(_) => self.input.text().trim().to_string(),
+            InputState::Typing(input) => input
+                .morse()
+                .trim_end_matches([' ', '/'])
+                .trim()
+                .to_string(),
         }
     }
 
@@ -774,7 +523,7 @@ impl App {
 
     // Solid while the key is held or playback is active, so the cursor stays steady.
     fn cursor_visible(&self) -> bool {
-        matches!(self.keying, Keying::Down { .. })
+        matches!(self.input.keying(), Keying::Down { .. })
             || self.playback.is_some()
             || is_blink_on(self.cursor_blink_started_at.elapsed())
     }
@@ -813,12 +562,14 @@ impl Widget for &App {
         let [top, bottom] = layout.areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
-        let (fraction, label, pressing, waiting) = match self.mode {
+        let mode = self.input.mode();
+        let keying = self.input.keying();
+        let (fraction, label, pressing, waiting) = match mode {
             Mode::MorseToText => {
                 let word_gap_visible = self
                     .word_gap_at
                     .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
-                let (fraction, label) = match self.keying {
+                let (fraction, label) = match keying {
                     Keying::Idle if word_gap_visible => (1.0, " WORD "),
                     Keying::Idle => (0.0, ""),
                     Keying::Down { since } => {
@@ -840,9 +591,9 @@ impl Widget for &App {
                         " LETTER ",
                     ),
                 };
-                let pressing = matches!(self.keying, Keying::Down { .. });
-                let waiting = matches!(self.keying, Keying::Waiting { .. })
-                    || matches!(self.keying, Keying::Idle) && word_gap_visible;
+                let pressing = matches!(keying, Keying::Down { .. });
+                let waiting = matches!(keying, Keying::Waiting { .. })
+                    || matches!(keying, Keying::Idle) && word_gap_visible;
                 (fraction, label, pressing, waiting)
             }
             Mode::TextToMorse => match &self.playback {
@@ -868,8 +619,8 @@ impl Widget for &App {
         } else {
             "░".repeat(8)
         };
-        let idle_for_deletion = match self.mode {
-            Mode::MorseToText => matches!(self.keying, Keying::Idle),
+        let idle_for_deletion = match mode {
+            Mode::MorseToText => matches!(keying, Keying::Idle),
             Mode::TextToMorse => self.playback.is_none(),
         };
         let deletion_elapsed = self
@@ -906,7 +657,7 @@ impl Widget for &App {
             "─".into(),
         ]);
 
-        let (top_label, bottom_label, mode_hint) = match self.mode {
+        let (top_label, bottom_label, mode_hint) = match mode {
             Mode::MorseToText => (" MORSE ", " TEXT ", " Tab: Text -> Morse "),
             Mode::TextToMorse => (" TEXT ", " MORSE ", " Tab: Morse -> Text "),
         };
@@ -921,9 +672,11 @@ impl Widget for &App {
             block_top = block_top.title(Line::from(mode_hint.dim()).right_aligned());
         }
         let inner_top = block_top.inner(top);
-        let top_content = match self.mode {
-            Mode::MorseToText => self.morse.as_str(),
-            Mode::TextToMorse => self.text.as_str(),
+        let text = self.input.text();
+        let morse = self.input.morse();
+        let (top_content, bottom_content) = match mode {
+            Mode::MorseToText => (morse, text.as_ref()),
+            Mode::TextToMorse => (text.as_ref(), morse),
         };
         let mut top_line = Line::from(top_content);
         top_line.push_span(CURSOR);
@@ -945,7 +698,7 @@ impl Widget for &App {
         let instructions = if self.recently_copied() {
             Line::from(" Copied to clipboard ".green().bold())
         } else {
-            match self.mode {
+            match mode {
                 Mode::MorseToText => Line::from(vec![
                     " Space".blue().bold(),
                     " to sign | ".into(),
@@ -983,11 +736,7 @@ impl Widget for &App {
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
         let inner_bottom = block_bottom.inner(bottom);
-        let bottom_content = match self.mode {
-            Mode::MorseToText => self.displayed_text(),
-            Mode::TextToMorse => self.morse.clone(),
-        };
-        let bottom_lines = Paragraph::new(bottom_content.as_str())
+        let bottom_lines = Paragraph::new(bottom_content)
             .wrap(Wrap { trim: true })
             .line_count(inner_bottom.width);
         Paragraph::new(bottom_content)
@@ -1011,94 +760,6 @@ fn bottom_scroll(lines: usize, height: u16) -> u16 {
     lines
         .saturating_sub(usize::from(height))
         .min(u16::MAX as usize) as u16
-}
-
-fn decode(morse: &str) -> char {
-    MORSE_TABLE.get(morse).copied().unwrap_or('_')
-}
-
-fn encode_char(c: char) -> &'static str {
-    CHAR_TO_MORSE
-        .get(&c.to_ascii_uppercase())
-        .copied()
-        .unwrap_or("_")
-}
-
-fn encode_text(text: &str) -> String {
-    let mut result = String::new();
-    let mut in_space = false;
-
-    for c in text.chars() {
-        if c.is_whitespace() {
-            if !result.is_empty() && !in_space {
-                result.push_str(" /");
-                in_space = true;
-            }
-        } else {
-            if !result.is_empty() {
-                result.push(' ');
-            }
-            result.push_str(encode_char(c));
-            in_space = false;
-        }
-    }
-
-    result
-}
-
-fn normalize_morse_char(c: char) -> char {
-    match c {
-        '·' | '•' | '∙' => '.',
-        '–' | '—' | '−' | '‐' | '‑' => '-',
-        other => other,
-    }
-}
-
-fn normalize_morse_tokens(input: &str) -> Vec<String> {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut token = String::new();
-    let mut space_run = 0usize;
-
-    let push_word_sep = |tokens: &mut Vec<String>| {
-        if !tokens.is_empty() && tokens.last().map(String::as_str) != Some("/") {
-            tokens.push("/".to_string());
-        }
-    };
-
-    let flush_token = |token: &mut String, tokens: &mut Vec<String>| {
-        if !token.is_empty() {
-            tokens.push(std::mem::take(token));
-        }
-    };
-
-    for c in input.chars() {
-        if matches!(c, '\n' | '\r' | '/' | '|') {
-            flush_token(&mut token, &mut tokens);
-            push_word_sep(&mut tokens);
-            space_run = 0;
-        } else if c.is_whitespace() {
-            flush_token(&mut token, &mut tokens);
-            space_run += 1;
-            if space_run == 2 {
-                push_word_sep(&mut tokens);
-            }
-        } else {
-            space_run = 0;
-            token.push(normalize_morse_char(c));
-        }
-    }
-    flush_token(&mut token, &mut tokens);
-    while tokens.last().map(String::as_str) == Some("/") {
-        tokens.pop();
-    }
-    tokens
-}
-
-fn decode_morse(input: &str) -> String {
-    normalize_morse_tokens(input)
-        .iter()
-        .map(|token| decode(token))
-        .collect()
 }
 
 fn playback_steps(morse: &str) -> Vec<PlaybackStep> {
@@ -1142,14 +803,6 @@ fn playback_steps(morse: &str) -> Vec<PlaybackStep> {
     }
 
     steps
-}
-
-fn delete_last_word(text: &mut String, separator: &str) {
-    let trimmed = text.trim_end_matches(|c: char| separator.contains(c));
-    let end = trimmed
-        .rfind(separator)
-        .map_or(0, |index| index + separator.len());
-    text.truncate(end);
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -1199,9 +852,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
-        App::new(timing, audio_device, f32::from(args.pitch))
-            .with_mode(args.mode, keyboard_enhanced)
-            .run(terminal)
+        App::new(
+            args.mode,
+            keyboard_enhanced,
+            timing,
+            audio_device,
+            f32::from(args.pitch),
+        )
+        .run(terminal)
     })?;
 
     Ok(())
@@ -1210,12 +868,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     mod keying {
-        use super::super::{App, Keying, Timing};
+        use super::super::{App, InputState, Keying, Mode, Timing};
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
         use std::time::{Duration, Instant};
 
         fn app() -> App {
             App::new(
+                Mode::MorseToText,
+                true,
                 Timing {
                     dit: Duration::from_millis(500),
                     dah_threshold: Duration::from_secs(1),
@@ -1235,79 +895,90 @@ mod tests {
         fn press_release_and_gaps_transition_once() {
             let mut app = app();
             key(&mut app, KeyCode::Char(' '), KeyEventKind::Release);
-            assert!(matches!(app.keying, Keying::Idle));
+            assert!(matches!(app.input.keying(), Keying::Idle));
             key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
-            let Keying::Down { since } = app.keying else {
+            let Keying::Down { since } = app.input.keying() else {
                 panic!("key should be down")
             };
             key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
-            assert!(matches!(app.keying, Keying::Down { since: s } if s == since));
+            assert!(matches!(app.input.keying(), Keying::Down { since: s } if s == since));
             key(&mut app, KeyCode::Char(' '), KeyEventKind::Release);
-            assert_eq!(app.pending_morse, ".");
-            app.keying = Keying::Waiting {
+            assert_eq!(app.input.pending(), ".");
+            app.input.set_keying(Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(3),
                 letter_ended: false,
-            };
+            });
             app.tick();
             app.tick();
-            assert_eq!(app.text, "E");
-            assert_eq!(app.morse, ". ");
-            app.keying = Keying::Waiting {
+            assert_eq!(app.input.text(), "E");
+            assert_eq!(app.input.morse(), ". ");
+            app.input.set_keying(Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(6),
                 letter_ended: true,
-            };
+            });
             app.tick();
             app.tick();
-            assert!(matches!(app.keying, Keying::Idle));
-            assert_eq!(app.text, "E ");
-            assert_eq!(app.morse, ". / ");
+            assert!(matches!(app.input.keying(), Keying::Idle));
+            assert_eq!(app.input.text(), "E ");
+            assert_eq!(app.input.morse(), ". / ");
         }
 
         #[test]
         fn word_gap_can_end_letter_and_word_in_one_tick() {
             let mut app = app();
-            app.pending_morse.push('-');
-            app.morse.push('-');
-            app.keying = Keying::Waiting {
-                since: Instant::now() - Duration::from_secs(6),
-                letter_ended: false,
-            };
+            app.input = InputState::morse_fixture(
+                "",
+                "",
+                "-",
+                Keying::Waiting {
+                    since: Instant::now() - Duration::from_secs(6),
+                    letter_ended: false,
+                },
+            );
             app.tick();
-            assert_eq!(app.text, "T ");
-            assert_eq!(app.morse, "- / ");
-            assert!(matches!(app.keying, Keying::Idle));
+            assert_eq!(app.input.text(), "T ");
+            assert_eq!(app.input.morse(), "- / ");
+            assert!(matches!(app.input.keying(), Keying::Idle));
         }
 
         #[test]
         fn deletion_resets_waiting_but_is_ignored_while_down() {
             let mut app = app();
-            app.morse.push('.');
-            app.pending_morse.push('.');
-            app.keying = Keying::Waiting {
-                since: Instant::now(),
-                letter_ended: false,
-            };
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
+            key(&mut app, KeyCode::Char(' '), KeyEventKind::Release);
+            assert!(!app.input.pending().is_empty());
             key(&mut app, KeyCode::Backspace, KeyEventKind::Press);
-            assert!(matches!(app.keying, Keying::Idle));
-            assert!(app.morse.is_empty());
+            assert!(matches!(app.input.keying(), Keying::Idle));
+            assert!(app.input.morse().is_empty());
             key(&mut app, KeyCode::Char(' '), KeyEventKind::Press);
             key(&mut app, KeyCode::Backspace, KeyEventKind::Press);
-            assert!(matches!(app.keying, Keying::Down { .. }));
+            assert!(matches!(app.input.keying(), Keying::Down { .. }));
         }
     }
 
     mod layout {
         use super::super::{
-            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, Keying, MIN_HEIGHT,
-            MIN_WIDTH, Timing, is_too_small, progress,
+            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, InputState, Keying,
+            MIN_HEIGHT, MIN_WIDTH, Mode, Timing, is_too_small, progress,
         };
         use clap::Parser;
-        use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
+        use ratatui::{
+            buffer::Buffer,
+            crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+            layout::Rect,
+            widgets::Widget,
+        };
         use std::time::{Duration, Instant};
 
         fn app() -> App {
             let args = Args::try_parse_from(["morsekit"]).expect("defaults should parse");
-            App::new(Timing::from_args(&args), None, 600.0)
+            App::new(
+                Mode::MorseToText,
+                true,
+                Timing::from_args(&args),
+                None,
+                600.0,
+            )
         }
 
         fn render_app(app: &App, width: u16, height: u16) -> String {
@@ -1375,26 +1046,26 @@ mod tests {
             let mut app = app();
             app.timing.letter_gap_threshold = Duration::from_secs(10);
             app.timing.word_gap_threshold = Duration::from_secs(30);
-            app.keying = Keying::Waiting {
+            app.input.set_keying(Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(5),
                 letter_ended: false,
-            };
+            });
             let within_letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(within_letter.contains("───────── ░░░░░░░█│░░░░░░░░"));
             assert!(!within_letter.contains("LETTER"));
             assert!(!within_letter.contains("WORD"));
 
-            app.keying = Keying::Waiting {
+            app.input.set_keying(Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(20),
                 letter_ended: true,
-            };
+            });
             let letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(letter.contains("LETTER ░░░█████│░░░░░░░░"));
 
-            app.keying = Keying::Waiting {
+            app.input.set_keying(Keying::Waiting {
                 since: Instant::now() - Duration::from_secs(31),
                 letter_ended: true,
-            };
+            });
             app.tick();
             let word = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(word.contains("WORD ████████│░░░░░░░░"));
@@ -1406,9 +1077,9 @@ mod tests {
         fn meter_grows_right_during_key_press() {
             let mut app = app();
             app.timing.dah_threshold = Duration::from_secs(10);
-            app.keying = Keying::Down {
+            app.input.set_keying(Keying::Down {
                 since: Instant::now() - Duration::from_secs(5),
-            };
+            });
             let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
             assert!(rendered.contains("───────── ░░░░░░░░"));
@@ -1416,7 +1087,6 @@ mod tests {
 
         #[test]
         fn deleting_flashes_the_meter_red() {
-            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
             use ratatui::style::Color;
 
             let mut app = app();
@@ -1468,16 +1138,24 @@ mod tests {
         #[test]
         fn displayed_text_includes_the_letter_in_progress() {
             let mut app = app();
-            app.text.push_str("SO");
-            app.pending_morse.push('-');
+            app.input = InputState::morse_fixture(
+                "SO",
+                "... --- ",
+                "-",
+                Keying::Waiting {
+                    since: Instant::now(),
+                    letter_ended: false,
+                },
+            );
 
-            assert_eq!(app.displayed_text(), "SOT");
+            assert_eq!(app.input.text(), "SOT");
+            assert_eq!(app.output_for_copy(), "SOT");
         }
 
         #[test]
         fn cursor_follows_the_morse_text() {
             let mut app = app();
-            app.morse.push_str(".- ");
+            app.handle_paste(".-");
 
             assert!(render_app(&app, MIN_WIDTH, MIN_HEIGHT).contains(&format!(".- {CURSOR}")));
         }
@@ -1486,7 +1164,7 @@ mod tests {
         fn cursor_wraps_with_the_morse_text() {
             let mut app = app();
             let inner_width = usize::from(MIN_WIDTH) - 4;
-            app.morse = ".".repeat(inner_width);
+            app.input = InputState::morse_fixture("", &".".repeat(inner_width), "", Keying::Idle);
 
             // At the minimum height the top panel only fits one row of text.
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT * 2);
@@ -1508,8 +1186,12 @@ mod tests {
         #[test]
         fn overflowing_panels_show_the_latest_wrapped_lines() {
             let mut app = app();
-            app.morse = format!("{} -", ".".repeat(usize::from(MIN_WIDTH) - 4));
-            app.text = format!("{} END", "A".repeat(usize::from(MIN_WIDTH) - 4));
+            app.input = InputState::morse_fixture(
+                &format!("{} END", "A".repeat(usize::from(MIN_WIDTH) - 4)),
+                &format!("{} -", ".".repeat(usize::from(MIN_WIDTH) - 4)),
+                "",
+                Keying::Idle,
+            );
 
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rows[2].contains(&format!("-{CURSOR}")));
@@ -1521,14 +1203,18 @@ mod tests {
         #[test]
         fn scroll_updates_after_resize_and_deletion() {
             let mut app = app();
-            app.morse = format!("{} / --------", ".".repeat(usize::from(MIN_WIDTH) - 9));
-            app.text = format!("{} ENDWORD", "A".repeat(usize::from(MIN_WIDTH) - 9));
+            app.input = InputState::morse_fixture(
+                &format!("{} ENDWORD", "A".repeat(usize::from(MIN_WIDTH) - 9)),
+                &format!("{} / --------", ".".repeat(usize::from(MIN_WIDTH) - 9)),
+                "",
+                Keying::Idle,
+            );
 
             let taller = render_rows(&app, MIN_WIDTH, MIN_HEIGHT * 2);
             assert!(taller.iter().any(|row| row.contains("AAAA")));
             assert!(taller.iter().any(|row| row.contains("END")));
 
-            app.delete_last_word();
+            app.handle_key_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rows[2].contains('.'));
             assert!(rows[7].contains('A'));
@@ -1538,7 +1224,12 @@ mod tests {
         #[test]
         fn blinking_cursor_does_not_change_scroll_position() {
             let mut app = app();
-            app.morse = ".".repeat(usize::from(MIN_WIDTH) - 4);
+            app.input = InputState::morse_fixture(
+                "",
+                &".".repeat(usize::from(MIN_WIDTH) - 4),
+                "",
+                Keying::Idle,
+            );
             let visible = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             app.cursor_blink_started_at = Instant::now()
                 .checked_sub(CURSOR_BLINK_INTERVAL + CURSOR_BLINK_INTERVAL / 2)
@@ -1567,169 +1258,10 @@ mod tests {
         }
     }
 
-    mod delete_last_word {
-        use super::super::delete_last_word;
-
-        fn deleted(text: &str, separator: &str) -> String {
-            let mut text = text.to_string();
-            delete_last_word(&mut text, separator);
-            text
-        }
-
-        #[test]
-        fn removes_unfinished_last_word() {
-            assert_eq!(deleted("HELLO WO", " "), "HELLO ");
-        }
-
-        #[test]
-        fn removes_finished_last_word() {
-            assert_eq!(deleted("HELLO WORLD ", " "), "HELLO ");
-        }
-
-        #[test]
-        fn removes_only_word() {
-            assert_eq!(deleted("HELLO", " "), "");
-        }
-
-        #[test]
-        fn empty_text_stays_empty() {
-            assert_eq!(deleted("", " "), "");
-        }
-
-        #[test]
-        fn removes_unfinished_morse_word() {
-            assert_eq!(deleted(".... .. / .-- --- ", "/ "), ".... .. / ");
-        }
-
-        #[test]
-        fn removes_finished_morse_word() {
-            assert_eq!(deleted(".... .. / .-- --- / ", "/ "), ".... .. / ");
-        }
-
-        #[test]
-        fn removes_morse_letter_in_progress() {
-            assert_eq!(deleted(".... .. / .-", "/ "), ".... .. / ");
-        }
-    }
-
-    mod decode {
-        use super::super::decode;
-
-        #[test]
-        fn decodes_single_element_letter() {
-            let result = decode(".");
-            assert_eq!(result, 'E');
-        }
-
-        #[test]
-        fn decodes_multi_element_letter() {
-            let result = decode(".-");
-            assert_eq!(result, 'A');
-        }
-
-        #[test]
-        fn decodes_number() {
-            let result = decode("-----");
-            assert_eq!(result, '0');
-        }
-
-        #[test]
-        fn decodes_punctuation() {
-            let result = decode("--..--");
-            assert_eq!(result, ',');
-        }
-
-        #[test]
-        fn incomplete_sequence_returns_placeholder() {
-            let result = decode("--..-");
-            assert_eq!(result, '_');
-        }
-
-        #[test]
-        fn unknown_sequence_returns_placeholder() {
-            let result = decode("......");
-            assert_eq!(result, '_');
-        }
-
-        #[test]
-        fn empty_input_returns_placeholder() {
-            let result = decode("");
-            assert_eq!(result, '_');
-        }
-
-        #[test]
-        fn invalid_symbols_return_placeholder() {
-            let result = decode("abc");
-            assert_eq!(result, '_');
-        }
-
-        #[test]
-        fn decodes_word_separator() {
-            let result = decode("/");
-            assert_eq!(result, ' ');
-        }
-    }
-
-    mod encode {
-        use super::super::{decode_morse, encode_char, encode_text};
-
-        #[test]
-        fn encodes_letters_case_insensitively() {
-            assert_eq!(encode_char('a'), ".-");
-            assert_eq!(encode_char('A'), ".-");
-            assert_eq!(encode_text("sos"), "... --- ...");
-            assert_eq!(encode_text("SOS"), "... --- ...");
-        }
-
-        #[test]
-        fn encodes_numbers_and_punctuation() {
-            assert_eq!(encode_text("123"), ".---- ..--- ...--");
-            assert_eq!(encode_text("A/B"), ".- -..-. -...");
-            assert_eq!(
-                encode_text("Hi, world!"),
-                ".... .. --..-- / .-- --- .-. .-.. -.. -.-.--"
-            );
-        }
-
-        #[test]
-        fn collapses_whitespace_and_handles_trailing_space() {
-            assert_eq!(encode_text(""), "");
-            assert_eq!(encode_text("   "), "");
-            assert_eq!(encode_text("  a   b"), ".- / -...");
-            assert_eq!(encode_text("hi "), ".... .. /");
-            assert_eq!(encode_text("hi   "), ".... .. /");
-        }
-
-        #[test]
-        fn unsupported_characters_use_placeholder() {
-            assert_eq!(encode_text("a~b"), ".- _ -...");
-        }
-
-        #[test]
-        fn round_trips_with_decode_morse() {
-            let input = "HELLO, WORLD! 2026 A/B";
-            let morse = encode_text(input);
-            assert_eq!(decode_morse(&morse), input);
-        }
-
-        #[test]
-        fn decode_morse_supports_slash_and_multi_space_word_gaps() {
-            assert_eq!(
-                decode_morse(".... . .-.. .-.. --- / .-- --- .-. .-.. -.."),
-                "HELLO WORLD"
-            );
-            assert_eq!(
-                decode_morse(".... . .-.. .-.. ---   .-- --- .-. .-.. -.."),
-                "HELLO WORLD"
-            );
-            assert_eq!(decode_morse(".-   /   -..."), "A B");
-            assert_eq!(decode_morse("... --- ... /"), "SOS");
-        }
-    }
-
     mod text_to_morse {
         use super::super::{
-            App, CURSOR, MIN_HEIGHT, MIN_WIDTH, Mode, PlaybackStep, Timing, playback_steps,
+            App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, Mode, PlaybackStep, Timing,
+            playback_steps,
         };
         use ratatui::{
             buffer::Buffer,
@@ -1739,8 +1271,10 @@ mod tests {
         };
         use std::time::{Duration, Instant};
 
-        fn app() -> App {
+        fn app_in_mode(mode: Mode) -> App {
             App::new(
+                mode,
+                true,
                 Timing {
                     dit: Duration::from_millis(100),
                     dah_threshold: Duration::from_millis(200),
@@ -1750,7 +1284,10 @@ mod tests {
                 None,
                 600.0,
             )
-            .with_mode(Mode::TextToMorse, true)
+        }
+
+        fn app() -> App {
+            app_in_mode(Mode::TextToMorse)
         }
 
         fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
@@ -1778,8 +1315,11 @@ mod tests {
             for ch in "Hello World".chars() {
                 press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
             }
-            assert_eq!(app.text, "Hello World");
-            assert_eq!(app.morse, ".... . .-.. .-.. --- / .-- --- .-. .-.. -..");
+            assert_eq!(app.input.text(), "Hello World");
+            assert_eq!(
+                app.input.morse(),
+                ".... . .-.. .-.. --- / .-- --- .-. .-.. -.."
+            );
         }
 
         #[test]
@@ -1795,57 +1335,52 @@ mod tests {
                 KeyModifiers::NONE,
                 KeyEventKind::Repeat,
             ));
-            assert_eq!(app.text, "hi the");
-            assert_eq!(app.morse, ".... .. / - .... .");
+            assert_eq!(app.input.text(), "hi the");
+            assert_eq!(app.input.morse(), ".... .. / - .... .");
 
             // Ctrl-W deletes last word.
             press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
-            assert_eq!(app.text, "hi ");
-            assert_eq!(app.morse, ".... .. /");
+            assert_eq!(app.input.text(), "hi ");
+            assert_eq!(app.input.morse(), ".... .. /");
             assert_eq!(app.output_for_copy(), ".... ..");
 
             // Ctrl-U clears everything.
             press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
-            assert!(app.text.is_empty());
-            assert!(app.morse.is_empty());
+            assert!(app.input.text().is_empty());
+            assert!(app.input.morse().is_empty());
         }
 
         #[test]
         fn tab_switches_modes_and_preserves_content() {
-            let mut app = App::new(
-                Timing {
-                    dit: Duration::from_millis(100),
-                    dah_threshold: Duration::from_millis(200),
-                    letter_gap_threshold: Duration::from_millis(200),
-                    word_gap_threshold: Duration::from_millis(500),
+            let mut app = app_in_mode(Mode::MorseToText);
+            app.input = InputState::morse_fixture(
+                "SO",
+                "... --- ",
+                "...",
+                Keying::Waiting {
+                    since: Instant::now(),
+                    letter_ended: false,
                 },
-                None,
-                600.0,
             );
-            app.text.push_str("SO");
-            app.morse.push_str("... --- ");
-            app.pending_morse.push_str("...");
-            app.morse.push_str("...");
 
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-            assert_eq!(app.mode, Mode::TextToMorse);
-            assert!(app.pending_morse.is_empty());
-            assert_eq!(app.text, "SOS");
-            assert_eq!(app.morse, "... --- ...");
+            assert_eq!(app.input.mode(), Mode::TextToMorse);
+            assert_eq!(app.input.text(), "SOS");
+            assert_eq!(app.input.morse(), "... --- ...");
 
             press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
             press(&mut app, KeyCode::Char('o'), KeyModifiers::NONE);
             press(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
-            assert_eq!(app.morse, "... --- ... / --- -.-");
+            assert_eq!(app.input.morse(), "... --- ... / --- -.-");
 
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-            assert_eq!(app.mode, Mode::MorseToText);
-            assert_eq!(app.morse, "... --- ... / --- -.- ");
+            assert_eq!(app.input.mode(), Mode::MorseToText);
+            assert_eq!(app.input.morse(), "... --- ... / --- -.- ");
         }
 
         #[test]
         fn switching_with_pending_input_allows_editing_and_switching_back() {
-            let mut app = app().with_mode(Mode::MorseToText, true);
+            let mut app = app_in_mode(Mode::MorseToText);
             app.handle_key_event(KeyEvent::new_with_kind(
                 KeyCode::Char(' '),
                 KeyModifiers::NONE,
@@ -1857,24 +1392,50 @@ mod tests {
                 KeyEventKind::Release,
             ));
 
-            assert_eq!(app.pending_morse, ".");
+            assert_eq!(app.input.pending(), ".");
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-            assert_eq!(app.mode, Mode::TextToMorse);
-            assert_eq!(app.text, "E");
-            assert_eq!(app.morse, ".");
-            assert!(app.pending_morse.is_empty());
+            assert_eq!(app.input.mode(), Mode::TextToMorse);
+            assert_eq!(app.input.text(), "E");
+            assert_eq!(app.input.morse(), ".");
 
             press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
             press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
             press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-            assert_eq!(app.text, "Ea");
-            assert_eq!(app.morse, ". .-");
+            assert_eq!(app.input.text(), "Ea");
+            assert_eq!(app.input.morse(), ". .-");
 
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-            assert_eq!(app.mode, Mode::MorseToText);
-            assert_eq!(app.text, "Ea");
-            assert_eq!(app.morse, ". .- ");
-            assert!(app.pending_morse.is_empty());
+            assert_eq!(app.input.mode(), Mode::MorseToText);
+            assert_eq!(app.input.text(), "Ea");
+            assert_eq!(app.input.morse(), ". .- ");
+            assert!(app.input.pending().is_empty());
+        }
+
+        #[test]
+        fn switching_modes_keeps_the_placeholder_for_unknown_morse() {
+            let mut app = app_in_mode(Mode::MorseToText);
+            app.handle_paste("......");
+            assert_eq!(app.input.morse(), "...... ");
+            assert_eq!(app.input.text(), "_");
+
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.input.morse(), "_");
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.input.morse(), "_ ");
+            assert_eq!(app.input.text(), "_");
+        }
+
+        #[test]
+        fn tab_does_not_switch_modes_while_keying_or_without_release_events() {
+            let mut app = app_in_mode(Mode::MorseToText);
+            press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.input.mode(), Mode::MorseToText);
+            assert!(matches!(app.input.keying(), Keying::Down { .. }));
+
+            let mut app = App::new(Mode::TextToMorse, false, app.timing, None, 600.0);
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.input.mode(), Mode::TextToMorse);
         }
 
         #[test]
@@ -1886,15 +1447,15 @@ mod tests {
 
             press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
             assert!(app.playback.is_none());
-            assert_eq!(app.text, "ab");
-            assert_eq!(app.morse, ".- -...");
+            assert_eq!(app.input.text(), "ab");
+            assert_eq!(app.input.morse(), ".- -...");
 
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             assert!(app.playback.is_some());
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
             assert!(app.playback.is_none());
-            assert_eq!(app.mode, Mode::MorseToText);
-            assert_eq!(app.morse, ".- -... ");
+            assert_eq!(app.input.mode(), Mode::MorseToText);
+            assert_eq!(app.input.morse(), ".- -... ");
         }
 
         #[test]
@@ -1971,7 +1532,7 @@ mod tests {
     }
 
     mod paste {
-        use super::super::{App, Keying, Mode, Timing};
+        use super::super::{App, InputState, Keying, Mode, Timing};
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
         use std::time::{Duration, Instant};
 
@@ -1986,44 +1547,51 @@ mod tests {
 
         #[test]
         fn pasting_morse_into_morse_mode_decodes_immediately() {
-            let mut app = App::new(timing(), None, 600.0);
+            let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
             app.handle_paste(".... . .-.. .-.. --- / .-- --- .-. .-.. -..");
 
-            assert_eq!(app.morse, ".... . .-.. .-.. --- / .-- --- .-. .-.. -.. ");
-            assert_eq!(app.displayed_text(), "HELLO WORLD");
+            assert_eq!(
+                app.input.morse(),
+                ".... . .-.. .-.. --- / .-- --- .-. .-.. -.. "
+            );
+            assert_eq!(app.input.text(), "HELLO WORLD");
         }
 
         #[test]
         fn pasting_morse_normalizes_unicode_compact_slashes_and_newlines() {
-            let mut app = App::new(timing(), None, 600.0);
+            let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
             app.handle_paste("··· ––– ···/.-- --- .-. .-.. -..\n.... ..");
 
-            assert_eq!(app.morse, "... --- ... / .-- --- .-. .-.. -.. / .... .. ");
-            assert_eq!(app.displayed_text(), "SOS WORLD HI");
+            assert_eq!(
+                app.input.morse(),
+                "... --- ... / .-- --- .-. .-.. -.. / .... .. "
+            );
+            assert_eq!(app.input.text(), "SOS WORLD HI");
         }
 
         #[test]
         fn pasting_morse_appends_cleanly_after_existing_and_pending_input() {
-            let mut app = App::new(timing(), None, 600.0);
-            app.morse.push_str(".... ");
-            app.text.push('H');
-            app.pending_morse.push_str("..");
-            app.morse.push_str("..");
-            app.keying = Keying::Waiting {
-                since: Instant::now(),
-                letter_ended: false,
-            };
+            let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
+            app.input = InputState::morse_fixture(
+                "H",
+                ".... ",
+                "..",
+                Keying::Waiting {
+                    since: Instant::now(),
+                    letter_ended: false,
+                },
+            );
 
             app.handle_paste("- .... . .-. .");
-            assert!(app.pending_morse.is_empty());
-            assert!(matches!(app.keying, Keying::Idle));
-            assert_eq!(app.morse, ".... .. / - .... . .-. . ");
-            assert_eq!(app.displayed_text(), "HI THERE");
+            assert!(app.input.pending().is_empty());
+            assert!(matches!(app.input.keying(), Keying::Idle));
+            assert_eq!(app.input.morse(), ".... .. / - .... . .-. . ");
+            assert_eq!(app.input.text(), "HI THERE");
         }
 
         #[test]
         fn pasting_after_keying_commits_the_pending_letter() {
-            let mut app = App::new(timing(), None, 600.0);
+            let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
             for kind in [KeyEventKind::Press, KeyEventKind::Release] {
                 app.handle_key_event(KeyEvent::new_with_kind(
                     KeyCode::Char(' '),
@@ -2034,37 +1602,40 @@ mod tests {
 
             app.handle_paste("- ...");
 
-            assert!(matches!(app.keying, Keying::Idle));
-            assert!(app.pending_morse.is_empty());
-            assert_eq!(app.morse, ". / - ... ");
-            assert_eq!(app.displayed_text(), "E TS");
+            assert!(matches!(app.input.keying(), Keying::Idle));
+            assert!(app.input.pending().is_empty());
+            assert_eq!(app.input.morse(), ". / - ... ");
+            assert_eq!(app.input.text(), "E TS");
         }
 
         #[test]
         #[ignore = "known issue: extra spaces in Morse input create unwanted word gaps"]
         fn pasting_morse_with_extra_spaces_preserves_the_intended_words() {
-            let mut app = App::new(timing(), None, 600.0);
+            let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
             app.handle_paste(".... . .-.. .-.. --- /      .-- ---      .-. .-.. -..");
 
-            assert_eq!(app.morse, ".... . .-.. .-.. --- / .-- --- .-. .-.. -.. ");
-            assert_eq!(app.displayed_text(), "HELLO WORLD");
+            assert_eq!(
+                app.input.morse(),
+                ".... . .-.. .-.. --- / .-- --- .-. .-.. -.. "
+            );
+            assert_eq!(app.input.text(), "HELLO WORLD");
         }
 
         #[test]
         fn paste_is_ignored_while_keying_down() {
-            let mut app = App::new(timing(), None, 600.0);
-            app.keying = Keying::Down {
+            let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
+            app.input.set_keying(Keying::Down {
                 since: Instant::now(),
-            };
+            });
 
             app.handle_paste("... --- ...");
-            assert!(app.morse.is_empty());
-            assert!(app.text.is_empty());
+            assert!(app.input.morse().is_empty());
+            assert!(app.input.text().is_empty());
         }
 
         #[test]
         fn pasting_text_into_text_mode_encodes_and_stops_playback() {
-            let mut app = App::new(timing(), None, 600.0).with_mode(Mode::TextToMorse, true);
+            let mut app = App::new(Mode::TextToMorse, true, timing(), None, 600.0);
             app.handle_paste("hi");
             app.handle_key_event(KeyEvent::new_with_kind(
                 KeyCode::Enter,
@@ -2075,8 +1646,8 @@ mod tests {
 
             app.handle_paste("\r\nthere\t!");
             assert!(app.playback.is_none());
-            assert_eq!(app.text, "hi there !");
-            assert_eq!(app.morse, ".... .. / - .... . .-. . / -.-.--");
+            assert_eq!(app.input.text(), "hi there !");
+            assert_eq!(app.input.morse(), ".... .. / - .... . .-. . / -.-.--");
         }
     }
 
