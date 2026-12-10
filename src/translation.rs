@@ -77,6 +77,13 @@ fn encode_char(c: char) -> &'static str {
 }
 
 pub(crate) fn encode_text(text: &str) -> String {
+    text.split('\n')
+        .map(encode_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn encode_line(text: &str) -> String {
     let mut result = String::new();
     let mut in_space = false;
 
@@ -147,10 +154,16 @@ pub(crate) fn normalize_morse_tokens(input: &str) -> Vec<String> {
 }
 
 pub(crate) fn decode_morse(input: &str) -> String {
-    normalize_morse_tokens(input)
-        .iter()
-        .map(|token| decode(token))
-        .collect()
+    input
+        .split('\n')
+        .map(|line| {
+            normalize_morse_tokens(line)
+                .iter()
+                .map(|token| decode(token))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -239,6 +252,12 @@ mod tests {
         let input = "HELLO, WORLD! 2026 A/B";
         let morse = encode_text(input);
         assert_eq!(decode_morse(&morse), input);
+    }
+
+    #[test]
+    fn preserves_explicit_lines_in_translation() {
+        assert_eq!(encode_text("Hi\n\nthere"), ".... ..\n\n- .... . .-. .");
+        assert_eq!(decode_morse(".... ..\n\n- .... . .-. ."), "HI\n\nTHERE");
     }
 
     #[test]

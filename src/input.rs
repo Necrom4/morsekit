@@ -143,18 +143,30 @@ impl MorseInput {
     }
 
     pub(crate) fn paste(&mut self, pasted: &str) -> bool {
-        let tokens = normalize_morse_tokens(pasted);
-        if tokens.is_empty() {
+        let pasted = pasted.replace("\r\n", "\n").replace('\r', "\n");
+        if !pasted.contains('\n') && normalize_morse_tokens(&pasted).is_empty() {
             return false;
         }
         self.commit_pending();
         self.keying = Keying::Idle;
 
-        if !self.morse.is_empty() && !self.text.ends_with(char::is_whitespace) {
-            self.append_token("/");
-        }
-        for token in tokens {
-            self.append_token(&token);
+        for (index, line) in pasted.split('\n').enumerate() {
+            if index > 0 {
+                self.morse.truncate(self.morse.trim_end_matches(' ').len());
+                self.morse.push('\n');
+                self.text.push('\n');
+                self.pending_start = self.morse.len();
+            }
+            let tokens = normalize_morse_tokens(line);
+            if !tokens.is_empty()
+                && !self.morse.is_empty()
+                && !self.text.ends_with(char::is_whitespace)
+            {
+                self.append_token("/");
+            }
+            for token in tokens {
+                self.append_token(&token);
+            }
         }
         true
     }

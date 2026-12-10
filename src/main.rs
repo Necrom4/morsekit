@@ -833,7 +833,8 @@ fn playback_steps(morse: &str) -> Vec<PlaybackStep> {
     let mut steps = Vec::new();
     let mut pending_word_gap = false;
 
-    for token in morse.split_whitespace() {
+    let playback_morse = morse.replace('\n', " / ");
+    for token in playback_morse.split_whitespace() {
         if token == "/" {
             if !steps.is_empty() {
                 pending_word_gap = true;
@@ -1535,7 +1536,7 @@ mod tests {
             app.handle_paste("X\r\n");
             assert_eq!(app.input.text(), "on\nX\ne\ntwo");
             assert!(app.playback.is_none());
-            assert_eq!(app.input.morse(), "--- -. / -..- / . / - .-- ---");
+            assert_eq!(app.input.morse(), "--- -.\n-..-\n.\n- .-- ---");
         }
 
         #[test]
@@ -1572,6 +1573,7 @@ mod tests {
         #[test]
         fn playback_steps_follow_itu_timing_structure() {
             assert_eq!(playback_steps(""), Vec::new());
+            assert_eq!(playback_steps(".\n-"), playback_steps(". / -"));
             assert_eq!(
                 playback_steps(".- / -"),
                 vec![
@@ -1677,9 +1679,9 @@ mod tests {
 
             assert_eq!(
                 app.input.morse(),
-                "... --- ... / .-- --- .-. .-.. -.. / .... .. "
+                "... --- ... / .-- --- .-. .-.. -..\n.... .. "
             );
-            assert_eq!(app.input.text(), "SOS WORLD HI");
+            assert_eq!(app.input.text(), "SOS WORLD\nHI");
         }
 
         #[test]
@@ -1760,7 +1762,7 @@ mod tests {
             app.handle_paste("\r\nthere\t!");
             assert!(app.playback.is_none());
             assert_eq!(app.input.text(), "hi\nthere !");
-            assert_eq!(app.input.morse(), ".... .. / - .... . .-. . / -.-.--");
+            assert_eq!(app.input.morse(), ".... ..\n- .... . .-. . / -.-.--");
         }
     }
 
