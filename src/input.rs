@@ -1,7 +1,10 @@
 use std::{borrow::Cow, time::Instant};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::{
     Mode, Timing,
+    text_layout::TextLayout,
     translation::{decode, encode_text, normalize_morse_tokens},
 };
 
@@ -147,7 +150,7 @@ impl MorseInput {
         self.commit_pending();
         self.keying = Keying::Idle;
 
-        if !self.morse.is_empty() && !self.text.ends_with(' ') {
+        if !self.morse.is_empty() && !self.text.ends_with(char::is_whitespace) {
             self.append_token("/");
         }
         for token in tokens {
@@ -157,8 +160,13 @@ impl MorseInput {
     }
 
     pub(crate) fn delete_word(&mut self) {
+        let pending_new_word = !self.pending().is_empty()
+            && self.morse[..self.pending_start].ends_with("/ ")
+            && self.text.ends_with(char::is_whitespace);
         delete_last_word(&mut self.morse, "/ ");
-        delete_last_word(&mut self.text, " ");
+        if !pending_new_word {
+            delete_last_text_word(&mut self.text);
+        }
         self.pending_start = self.morse.len();
         self.keying = Keying::Idle;
     }
@@ -201,11 +209,14 @@ impl MorseInput {
 pub(crate) struct TextInput {
     text: String,
     morse: String,
+    cursor: usize,
+    preferred_column: Option<usize>,
 }
 
 pub(crate) enum TextEdit<'a> {
     Insert(char),
     Backspace,
+    Delete,
     DeleteWord,
     Clear,
     Paste(&'a str),
@@ -214,27 +225,103 @@ pub(crate) enum TextEdit<'a> {
 impl TextInput {
     fn new(text: String) -> Self {
         let morse = encode_text(&text);
-        Self { text, morse }
+        let cursor = text.len();
+        Self {
+            text,
+            morse,
+            cursor,
+            preferred_column: None,
+        }
     }
 
     pub(crate) fn edit(&mut self, edit: TextEdit<'_>) -> bool {
+        let mut changed = true;
         match edit {
-            TextEdit::Insert(ch) => self.text.push(ch),
-            TextEdit::Backspace => {
-                self.text.pop();
+            TextEdit::Insert(ch) => {
+                self.text.insert(self.cursor, ch);
+                self.cursor += ch.len_utf8();
             }
-            TextEdit::DeleteWord => delete_last_word(&mut self.text, " "),
-            TextEdit::Clear => self.text.clear(),
+            TextEdit::Backspace => {
+                if let Some((start, _)) =
+                    self.text[..self.cursor].grapheme_indices(true).next_back()
+                {
+                    self.text.drain(start..self.cursor);
+                    self.cursor = start;
+                } else {
+                    changed = false;
+                }
+            }
+            TextEdit::Delete => {
+                if let Some(grapheme) = self.text[self.cursor..].graphemes(true).next() {
+                    self.text.drain(self.cursor..self.cursor + grapheme.len());
+                } else {
+                    changed = false;
+                }
+            }
+            TextEdit::DeleteWord => {
+                let start = word_start(&self.text[..self.cursor]);
+                changed = start != self.cursor;
+                self.text.drain(start..self.cursor);
+                self.cursor = start;
+            }
+            TextEdit::Clear => {
+                changed = !self.text.is_empty();
+                self.text.clear();
+                self.cursor = 0;
+            }
             TextEdit::Paste(pasted) => {
                 let sanitized = sanitize_text(pasted);
                 if sanitized.is_empty() {
                     return false;
                 }
-                self.text.push_str(&sanitized);
+                self.text.insert_str(self.cursor, &sanitized);
+                self.cursor += sanitized.len();
             }
         }
+        if !changed {
+            return false;
+        }
+        // Inserting a combining mark can merge graphemes across the cursor.
+        self.cursor = self
+            .text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(self.text.len()))
+            .find(|&i| i >= self.cursor)
+            .unwrap_or(self.text.len());
+        self.preferred_column = None;
         self.morse = encode_text(&self.text);
         true
+    }
+
+    pub(crate) fn move_horizontal(&mut self, right: bool) {
+        self.cursor = if right {
+            self.text[self.cursor..]
+                .graphemes(true)
+                .next()
+                .map_or(self.cursor, |g| self.cursor + g.len())
+        } else {
+            self.text[..self.cursor]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(self.cursor, |(i, _)| i)
+        };
+        self.preferred_column = None;
+    }
+
+    pub(crate) fn move_vertical(&mut self, down: bool, width: u16) {
+        let layout = TextLayout::new(&self.text, width);
+        let (_, column) = layout.position(self.cursor);
+        let preferred = *self.preferred_column.get_or_insert(column);
+        self.cursor = layout.vertical(self.cursor, down, preferred);
+    }
+
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
     }
 
     pub(crate) fn morse(&self) -> &str {
@@ -247,14 +334,28 @@ fn sanitize_text(pasted: &str) -> String {
     let mut prev_cr = false;
     for ch in pasted.chars() {
         match ch {
-            '\r' | '\t' => sanitized.push(' '),
-            '\n' if !prev_cr => sanitized.push(' '),
+            '\r' => sanitized.push('\n'),
+            '\t' => sanitized.push(' '),
+            '\n' if !prev_cr => sanitized.push('\n'),
             ch if !ch.is_control() => sanitized.push(ch),
             _ => {}
         }
         prev_cr = ch == '\r';
     }
     sanitized
+}
+
+fn word_start(text: &str) -> usize {
+    let end = text.trim_end_matches(char::is_whitespace);
+    end.char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(i, ch)| i + ch.len_utf8())
+}
+
+fn delete_last_text_word(text: &mut String) {
+    let end = word_start(text);
+    text.truncate(end);
 }
 
 fn delete_last_word(text: &mut String, separator: &str) {
@@ -293,7 +394,95 @@ impl InputState {
 
 #[cfg(test)]
 mod tests {
-    use super::delete_last_word;
+    use super::{InputState, TextEdit, TextInput, delete_last_word};
+    use crate::Mode;
+
+    #[test]
+    fn edits_at_cursor_and_joins_lines() {
+        let mut input = TextInput::new("ab\ncd".into());
+        input.move_horizontal(false);
+        input.move_horizontal(false);
+        assert!(input.edit(TextEdit::Backspace));
+        assert_eq!(input.text(), "abcd");
+        assert!(input.edit(TextEdit::Insert('\n')));
+        assert!(input.edit(TextEdit::Paste("X\r\nY\rZ\t!")));
+        assert_eq!(input.text(), "ab\nX\nY\nZ !cd");
+        assert_eq!(input.morse(), crate::translation::encode_text(input.text()));
+    }
+
+    #[test]
+    fn navigation_and_deletion_use_grapheme_boundaries() {
+        let mut input = TextInput::new("a👨‍👩‍👧‍👦e\u{301}界".into());
+        input.move_horizontal(false);
+        assert!(input.edit(TextEdit::Backspace));
+        assert_eq!(input.text(), "a👨‍👩‍👧‍👦界");
+        assert!(input.edit(TextEdit::Backspace));
+        assert_eq!(input.text(), "a界");
+        assert!(input.edit(TextEdit::Delete));
+        assert_eq!(input.text(), "a");
+    }
+
+    #[test]
+    fn vertical_movement_restores_preferred_column() {
+        let mut input = TextInput::new("abcd\nx\nabcd".into());
+        input.move_vertical(false, 20);
+        assert_eq!(input.cursor(), 6);
+        input.move_vertical(false, 20);
+        assert_eq!(input.cursor(), 4);
+    }
+
+    #[test]
+    fn multiline_text_survives_switching_and_morse_edits() {
+        let mut input = InputState::new(Mode::TextToMorse);
+        let InputState::Typing(text) = &mut input else {
+            unreachable!()
+        };
+        text.edit(TextEdit::Paste("one\ntwo"));
+        input.toggle();
+        assert_eq!(input.text(), "one\ntwo");
+        let InputState::Keying(morse) = &mut input else {
+            unreachable!()
+        };
+        morse.delete_word();
+        assert_eq!(input.text(), "one\n");
+        let InputState::Keying(morse) = &mut input else {
+            unreachable!()
+        };
+        morse.paste("-");
+        assert_eq!(input.text(), "one\nT");
+        input.toggle();
+        assert_eq!(input.text(), "one\nT");
+    }
+
+    #[test]
+    fn deleting_pending_morse_after_newline_preserves_previous_word() {
+        let mut input = InputState::morse_fixture(
+            "one\n",
+            "--- -. . / ",
+            ".",
+            super::Keying::Waiting {
+                since: std::time::Instant::now(),
+                letter_ended: false,
+            },
+        );
+        let InputState::Keying(morse) = &mut input else {
+            unreachable!()
+        };
+        morse.delete_word();
+        assert_eq!(input.text(), "one\n");
+        assert_eq!(input.morse(), "--- -. . / ");
+    }
+
+    #[test]
+    fn word_deletion_uses_cursor_and_multiline_whitespace() {
+        let mut input = TextInput::new("one\ntwo three".into());
+        for _ in 0..6 {
+            input.move_horizontal(false);
+        }
+        assert!(input.edit(TextEdit::DeleteWord));
+        assert_eq!(input.text(), "one\n three");
+        assert_eq!(input.cursor(), 4);
+    }
 
     fn deleted(text: &str, separator: &str) -> String {
         let mut text = text.to_string();

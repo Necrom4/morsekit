@@ -50,7 +50,7 @@ cargo run --release
 
 2. Press the Space bar to start keying in Morse -> Text mode, or press `Tab` to switch to Text -> Morse mode and type directly.
 3. Your input appears in the upper box, and its translation in the bottom one.
-4. In Text -> Morse mode, press `Enter` (or `Ctrl-P`) to play back the translated Morse audio.
+4. In Text -> Morse mode, use the arrow keys to navigate and `Enter` to insert a newline. Press `Ctrl-P` to play or stop the translated Morse audio.
 
 ## Roadmap
 

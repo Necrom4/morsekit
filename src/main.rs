@@ -1,4 +1,5 @@
 mod input;
+mod text_layout;
 mod translation;
 
 use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
@@ -17,7 +18,7 @@ use ratatui::{
         terminal::supports_keyboard_enhancement,
     },
     layout::{Constraint, Layout, Rect},
-    style::Stylize,
+    style::{Modifier, Stylize},
     symbols::border,
     text::{Line, Text},
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
@@ -27,6 +28,7 @@ use std::{
     io,
     time::{Duration, Instant},
 };
+use text_layout::TextLayout;
 use translation::{decode_morse, encode_text};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -245,6 +247,8 @@ struct App {
     deleted_at: Option<Instant>,
     word_gap_at: Option<Instant>,
     cursor_blink_started_at: Instant,
+    text_width: u16,
+    text_viewport: usize,
     exit: bool,
 }
 
@@ -269,6 +273,8 @@ impl App {
             deleted_at: None,
             word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
+            text_width: MIN_WIDTH.saturating_sub(4),
+            text_viewport: 0,
             exit: false,
         }
     }
@@ -277,6 +283,7 @@ impl App {
         while !self.exit {
             let size = terminal.size()?;
             self.too_small = is_too_small(size.width, size.height);
+            self.update_text_viewport(size.width, size.height);
             terminal.draw(|frame| self.draw(frame))?;
             self.handle_events()?;
             self.tick();
@@ -286,6 +293,27 @@ impl App {
 
     fn draw(&self, frame: &mut Frame) {
         frame.render_widget(self, frame.area());
+    }
+
+    fn update_text_viewport(&mut self, width: u16, height: u16) {
+        let [top, _] = Layout::vertical([
+            Constraint::Percentage(MORSE_PANEL_HEIGHT_PERCENT),
+            Constraint::Fill(1),
+        ])
+        .areas(Rect::new(0, 0, width, height));
+        self.text_width = top.width.saturating_sub(4).max(1);
+        let visible_height = usize::from(top.height.saturating_sub(4));
+        if let InputState::Typing(input) = &self.input {
+            let layout = TextLayout::new(input.text(), self.text_width);
+            let (row, _) = layout.position(input.cursor());
+            if row < self.text_viewport {
+                self.text_viewport = row;
+            } else if visible_height > 0 && row >= self.text_viewport + visible_height {
+                self.text_viewport = row + 1 - visible_height;
+            }
+        } else {
+            self.text_viewport = 0;
+        }
     }
 
     fn handle_events(&mut self) -> io::Result<()> {
@@ -463,11 +491,24 @@ impl App {
         let press = key_event.kind == KeyEventKind::Press;
         let control = key_event.modifiers.contains(KeyModifiers::CONTROL);
         match key_event.code {
-            KeyCode::Enter if press => self.toggle_playback(),
+            KeyCode::Enter => self.edit_text(TextEdit::Insert('\n')),
             KeyCode::Char('p') if press && control => self.toggle_playback(),
             KeyCode::Char('w') if press && control => self.edit_text(TextEdit::DeleteWord),
             KeyCode::Char('u') if press && control => self.edit_text(TextEdit::Clear),
             KeyCode::Backspace => self.edit_text(TextEdit::Backspace),
+            KeyCode::Delete => self.edit_text(TextEdit::Delete),
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                if let InputState::Typing(input) = &mut self.input {
+                    match key_event.code {
+                        KeyCode::Left => input.move_horizontal(false),
+                        KeyCode::Right => input.move_horizontal(true),
+                        KeyCode::Up => input.move_vertical(false, self.text_width),
+                        KeyCode::Down => input.move_vertical(true, self.text_width),
+                        _ => unreachable!(),
+                    }
+                    self.restart_cursor_blink();
+                }
+            }
             KeyCode::Char(ch)
                 if !key_event
                     .modifiers
@@ -678,22 +719,48 @@ impl Widget for &App {
             Mode::MorseToText => (morse, text.as_ref()),
             Mode::TextToMorse => (text.as_ref(), morse),
         };
-        let mut top_line = Line::from(top_content);
-        top_line.push_span(CURSOR);
-        let top_lines = Paragraph::new(top_line.clone())
-            .wrap(Wrap { trim: true })
-            .line_count(inner_top.width);
-        let top_scroll = bottom_scroll(top_lines, inner_top.height);
-        top_line = Line::from(top_content);
-        if self.cursor_visible() {
+        if let InputState::Typing(input) = &self.input {
+            let layout = TextLayout::new(input.text(), inner_top.width);
+            let lines = layout.lines().map(Line::from).collect::<Vec<_>>();
+            let (row, column) = layout.position(input.cursor());
+            Paragraph::new(lines)
+                .scroll((self.text_viewport.min(u16::MAX as usize) as u16, 0))
+                .block(block_top)
+                .render(top, buf);
+            if self.cursor_visible()
+                && row >= self.text_viewport
+                && row - self.text_viewport < usize::from(inner_top.height)
+                && inner_top.width > 0
+            {
+                let column = column.min(usize::from(inner_top.width) - 1);
+                let cell = &mut buf[(
+                    inner_top.x + column as u16,
+                    inner_top.y + (row - self.text_viewport) as u16,
+                )];
+                if cell.symbol() == " " {
+                    cell.set_symbol(CURSOR);
+                } else {
+                    cell.set_style(ratatui::style::Style::new().add_modifier(Modifier::REVERSED));
+                }
+            }
+        } else {
+            let mut top_line = Line::from(top_content);
             top_line.push_span(CURSOR);
+            let top_lines = Paragraph::new(top_line.clone())
+                .wrap(Wrap { trim: true })
+                .line_count(inner_top.width);
+            let top_scroll = bottom_scroll(top_lines, inner_top.height);
+            top_line = Line::from(top_content);
+            if self.cursor_visible() {
+                top_line.push_span(CURSOR);
+            }
+            Paragraph::new(top_line)
+                .left_aligned()
+                .wrap(Wrap { trim: true })
+                .scroll((top_scroll, 0))
+                .block(block_top)
+                .render(top, buf);
         }
-        Paragraph::new(top_line)
-            .left_aligned()
-            .wrap(Wrap { trim: true })
-            .scroll((top_scroll, 0))
-            .block(block_top)
-            .render(top, buf);
 
         let instructions = if self.recently_copied() {
             Line::from(" Copied to clipboard ".green().bold())
@@ -711,7 +778,7 @@ impl Widget for &App {
                 ]),
                 Mode::TextToMorse if self.playback.is_some() => Line::from(vec![
                     " Playing... | ".cyan().bold(),
-                    "Enter".yellow().bold(),
+                    "Ctrl-P".yellow().bold(),
                     " to stop | ".into(),
                     "Esc".red().bold(),
                     " to quit ".into(),
@@ -721,7 +788,7 @@ impl Widget for &App {
                     " text | ".into(),
                     "Bksp".yellow().bold(),
                     " del | ".into(),
-                    "Enter".cyan().bold(),
+                    "Ctrl-P".cyan().bold(),
                     " play | ".into(),
                     "Ctrl-Y".green().bold(),
                     " copy | ".into(),
@@ -1442,7 +1509,7 @@ mod tests {
         fn editing_and_switching_mode_stop_playback() {
             let mut app = app();
             press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             assert!(app.playback.is_some());
 
             press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
@@ -1456,6 +1523,50 @@ mod tests {
             assert!(app.playback.is_none());
             assert_eq!(app.input.mode(), Mode::MorseToText);
             assert_eq!(app.input.morse(), ".- -... ");
+        }
+
+        #[test]
+        fn arrows_enter_and_paste_edit_at_cursor() {
+            let mut app = app();
+            app.handle_paste("one\ntwo");
+            press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            app.handle_paste("X\r\n");
+            assert_eq!(app.input.text(), "on\nX\ne\ntwo");
+            assert!(app.playback.is_none());
+            assert_eq!(app.input.morse(), "--- -. / -..- / . / - .-- ---");
+        }
+
+        #[test]
+        fn text_viewport_follows_cursor_and_survives_resize() {
+            let mut app = app();
+            app.handle_paste("first\nsecond\nthird");
+            app.update_text_viewport(MIN_WIDTH, MIN_HEIGHT);
+            assert_eq!(app.text_viewport, 2);
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rows[2].contains("third"));
+
+            press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+            app.update_text_viewport(MIN_WIDTH, MIN_HEIGHT);
+            assert_eq!(app.text_viewport, 0);
+            assert!(render_rows(&app, MIN_WIDTH, MIN_HEIGHT)[2].contains("first"));
+
+            app.update_text_viewport(MIN_WIDTH, MIN_HEIGHT * 2);
+            assert_eq!(app.text_viewport, 0);
+        }
+
+        #[test]
+        fn moving_cursor_does_not_stop_playback() {
+            let mut app = app();
+            app.handle_paste("abc");
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+            press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+            assert!(app.playback.is_some());
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.playback.is_none());
+            assert_eq!(app.input.text(), "ab\nc");
         }
 
         #[test]
@@ -1484,10 +1595,10 @@ mod tests {
         }
 
         #[test]
-        fn enter_toggles_playback_and_tick_advances_to_completion() {
+        fn ctrl_p_toggles_playback_and_tick_advances_to_completion() {
             let mut app = app();
             press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             assert!(app.playback.is_some());
 
             // Advance through Dit -> ElementGap -> Dah -> finished.
@@ -1503,10 +1614,10 @@ mod tests {
             }
             assert!(app.playback.is_none());
 
-            // Enter starts and stops playback immediately.
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            // Ctrl-P starts and stops playback immediately.
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             assert!(app.playback.is_some());
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             assert!(app.playback.is_none());
         }
 
@@ -1522,12 +1633,14 @@ mod tests {
             assert!(rows[2].contains(&format!("SOS{CURSOR}")));
             assert!(rows[5].contains("MORSE"));
             assert!(rows[7].contains("... --- ..."));
-            assert!(rows[9].contains("Type text | Bksp del | Enter play | Ctrl-Y copy | Esc quit"));
+            assert!(
+                rows[9].contains("Type text | Bksp del | Ctrl-P play | Ctrl-Y copy | Esc quit")
+            );
 
-            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             let playing_rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(playing_rows[4].contains("DIT"));
-            assert!(playing_rows[9].contains("Playing... | Enter to stop | Esc to quit"));
+            assert!(playing_rows[9].contains("Playing... | Ctrl-P to stop | Esc to quit"));
         }
     }
 
@@ -1638,15 +1751,15 @@ mod tests {
             let mut app = App::new(Mode::TextToMorse, true, timing(), None, 600.0);
             app.handle_paste("hi");
             app.handle_key_event(KeyEvent::new_with_kind(
-                KeyCode::Enter,
-                KeyModifiers::NONE,
+                KeyCode::Char('p'),
+                KeyModifiers::CONTROL,
                 KeyEventKind::Press,
             ));
             assert!(app.playback.is_some());
 
             app.handle_paste("\r\nthere\t!");
             assert!(app.playback.is_none());
-            assert_eq!(app.input.text(), "hi there !");
+            assert_eq!(app.input.text(), "hi\nthere !");
             assert_eq!(app.input.morse(), ".... .. / - .... . .-. . / -.-.--");
         }
     }

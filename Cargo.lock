@@ -995,6 +995,8 @@ dependencies = [
  "crossterm",
  "ratatui",
  "rodio",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]
