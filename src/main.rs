@@ -1844,6 +1844,60 @@ mod tests {
         }
 
         #[test]
+        fn switching_with_pending_input_allows_editing_and_switching_back() {
+            let mut app = app().with_mode(Mode::MorseToText, true);
+            app.handle_key_event(KeyEvent::new_with_kind(
+                KeyCode::Char(' '),
+                KeyModifiers::NONE,
+                KeyEventKind::Press,
+            ));
+            app.handle_key_event(KeyEvent::new_with_kind(
+                KeyCode::Char(' '),
+                KeyModifiers::NONE,
+                KeyEventKind::Release,
+            ));
+
+            assert_eq!(app.pending_morse, ".");
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.mode, Mode::TextToMorse);
+            assert_eq!(app.text, "E");
+            assert_eq!(app.morse, ".");
+            assert!(app.pending_morse.is_empty());
+
+            press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+            press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+            press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+            assert_eq!(app.text, "Ea");
+            assert_eq!(app.morse, ". .-");
+
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert_eq!(app.mode, Mode::MorseToText);
+            assert_eq!(app.text, "Ea");
+            assert_eq!(app.morse, ". .- ");
+            assert!(app.pending_morse.is_empty());
+        }
+
+        #[test]
+        fn editing_and_switching_mode_stop_playback() {
+            let mut app = app();
+            press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.playback.is_some());
+
+            press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+            assert!(app.playback.is_none());
+            assert_eq!(app.text, "ab");
+            assert_eq!(app.morse, ".- -...");
+
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.playback.is_some());
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            assert!(app.playback.is_none());
+            assert_eq!(app.mode, Mode::MorseToText);
+            assert_eq!(app.morse, ".- -... ");
+        }
+
+        #[test]
         fn playback_steps_follow_itu_timing_structure() {
             assert_eq!(playback_steps(""), Vec::new());
             assert_eq!(
@@ -1965,6 +2019,35 @@ mod tests {
             assert!(matches!(app.keying, Keying::Idle));
             assert_eq!(app.morse, ".... .. / - .... . .-. . ");
             assert_eq!(app.displayed_text(), "HI THERE");
+        }
+
+        #[test]
+        fn pasting_after_keying_commits_the_pending_letter() {
+            let mut app = App::new(timing(), None, 600.0);
+            for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+                app.handle_key_event(KeyEvent::new_with_kind(
+                    KeyCode::Char(' '),
+                    KeyModifiers::NONE,
+                    kind,
+                ));
+            }
+
+            app.handle_paste("- ...");
+
+            assert!(matches!(app.keying, Keying::Idle));
+            assert!(app.pending_morse.is_empty());
+            assert_eq!(app.morse, ". / - ... ");
+            assert_eq!(app.displayed_text(), "E TS");
+        }
+
+        #[test]
+        #[ignore = "known issue: extra spaces in Morse input create unwanted word gaps"]
+        fn pasting_morse_with_extra_spaces_preserves_the_intended_words() {
+            let mut app = App::new(timing(), None, 600.0);
+            app.handle_paste(".... . .-.. .-.. --- /      .-- ---      .-. .-.. -..");
+
+            assert_eq!(app.morse, ".... . .-.. .-.. --- / .-- --- .-. .-.. -.. ");
+            assert_eq!(app.displayed_text(), "HELLO WORLD");
         }
 
         #[test]

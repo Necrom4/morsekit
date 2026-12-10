@@ -116,6 +116,23 @@ fn decode_flag_translates_morse_to_text_and_exits() {
 }
 
 #[test]
+#[ignore = "known issue: extra spaces in Morse input create unwanted word gaps"]
+fn decode_flag_handles_extra_spaces_without_splitting_words() {
+    let output = Command::new(env!("CARGO_BIN_EXE_morsekit"))
+        .args([
+            "--decode",
+            ".... . .-.. .-.. --- /      .-- ---      .-. .-.. -..",
+        ])
+        .output()
+        .expect("--decode should run successfully");
+    let stdout = String::from_utf8(output.stdout).expect("output should contain valid UTF-8");
+
+    assert!(output.status.success());
+    assert_eq!(stdout.trim(), "HELLO WORLD");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn encode_and_decode_flags_conflict() {
     let output = Command::new(env!("CARGO_BIN_EXE_morsekit"))
         .args(["--encode", "SOS", "--decode", "... --- ..."])
