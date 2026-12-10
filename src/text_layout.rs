@@ -90,7 +90,7 @@ impl<'a> TextLayout<'a> {
             row.saturating_sub(1)
         };
         if target == row {
-            return cursor;
+            return if down { self.text.len() } else { 0 };
         }
         self.rows[target]
             .boundaries
@@ -138,5 +138,12 @@ mod tests {
         assert_eq!(layout.lines().collect::<Vec<_>>(), ["abc", "x"]);
         assert_eq!(layout.position(3), (0, 3));
         assert_eq!(layout.position(4), (1, 0));
+    }
+
+    #[test]
+    fn vertical_movement_at_document_boundaries_goes_to_start_or_end() {
+        let layout = TextLayout::new("first\nlast", 20);
+        assert_eq!(layout.vertical(2, false, 2), 0);
+        assert_eq!(layout.vertical(7, true, 1), 10);
     }
 }
