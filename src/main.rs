@@ -20,7 +20,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Stylize},
     symbols::border,
-    text::{Line, Text},
+    text::{Line, Span, Text},
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
 };
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::SineWave};
@@ -236,7 +236,7 @@ impl Playback {
 struct App {
     timing: Timing,
     input: InputState,
-    can_switch_mode: bool,
+    supports_morse_keying: bool,
     playback: Option<Playback>,
     // audio
     active_tone: Option<Player>,
@@ -255,7 +255,7 @@ struct App {
 impl App {
     fn new(
         mode: Mode,
-        can_switch_mode: bool,
+        supports_morse_keying: bool,
         timing: Timing,
         audio_device: Option<MixerDeviceSink>,
         pitch: f32,
@@ -263,7 +263,7 @@ impl App {
         Self {
             timing,
             input: InputState::new(mode),
-            can_switch_mode,
+            supports_morse_keying,
             playback: None,
             active_tone: None,
             audio_device,
@@ -390,7 +390,7 @@ impl App {
     }
 
     fn toggle_mode(&mut self) {
-        if !self.can_switch_mode || matches!(self.input.keying(), Keying::Down { .. }) {
+        if !self.supports_morse_keying || matches!(self.input.keying(), Keying::Down { .. }) {
             return;
         }
         self.stop_playback();
@@ -698,20 +698,17 @@ impl Widget for &App {
             "─".into(),
         ]);
 
-        let (top_label, bottom_label, mode_hint) = match mode {
-            Mode::MorseToText => (" MORSE ", " TEXT ", " Tab: Text -> Morse "),
-            Mode::TextToMorse => (" TEXT ", " MORSE ", " Tab: Morse -> Text "),
+        let (top_label, bottom_label) = match mode {
+            Mode::MorseToText => (" MORSE ", " TEXT "),
+            Mode::TextToMorse => (" TEXT ", " MORSE "),
         };
 
-        let mut block_top = Block::bordered()
+        let block_top = Block::bordered()
             .title(Line::from(top_label.bold()).left_aligned())
             .title(title.centered())
             .title_bottom(meter.centered())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
-        if self.can_switch_mode {
-            block_top = block_top.title(Line::from(mode_hint.dim()).right_aligned());
-        }
         let inner_top = block_top.inner(top);
         let text = self.input.text();
         let morse = self.input.morse();
@@ -765,34 +762,7 @@ impl Widget for &App {
         let instructions = if self.recently_copied() {
             Line::from(" Copied to clipboard ".green().bold())
         } else {
-            match mode {
-                Mode::MorseToText => Line::from(vec![
-                    " Space".blue().bold(),
-                    " to sign |".into(),
-                    " Backspace".yellow().bold(),
-                    " to delete a word |".into(),
-                    " Ctrl-Y".green().bold(),
-                    " to copy |".into(),
-                    " Esc".red().bold(),
-                    " to quit ".into(),
-                ]),
-                Mode::TextToMorse if self.playback.is_some() => Line::from(vec![
-                    " Ctrl-P".magenta().bold(),
-                    " to stop |".into(),
-                    " Esc".red().bold(),
-                    " to quit ".into(),
-                ]),
-                Mode::TextToMorse => Line::from(vec![
-                    " Type".blue().bold(),
-                    " text |".into(),
-                    " Ctrl-P".magenta().bold(),
-                    " to play |".into(),
-                    " Ctrl-Y".green().bold(),
-                    " to copy |".into(),
-                    " Esc".red().bold(),
-                    " to quit ".into(),
-                ]),
-            }
+            key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
         };
         let block_bottom = Block::bordered()
             .title(Line::from(bottom_label.bold()).left_aligned())
@@ -810,6 +780,41 @@ impl Widget for &App {
             .block(block_bottom)
             .render(bottom, buf);
     }
+}
+
+fn push_hint(spans: &mut Vec<Span<'static>>, key: Span<'static>, description: &'static str) {
+    spans.push(if spans.is_empty() { " " } else { " | " }.into());
+    spans.push(key);
+    spans.push(" ".into());
+    spans.push(description.into());
+}
+
+fn key_hints(mode: Mode, playing: bool, supports_morse_keying: bool) -> Line<'static> {
+    let mut spans = Vec::new();
+
+    if mode == Mode::MorseToText {
+        push_hint(&mut spans, "Space".blue().bold(), "to sign");
+        push_hint(&mut spans, "Backspace".yellow().bold(), "to delete a word");
+    }
+    if mode == Mode::TextToMorse && !playing {
+        push_hint(&mut spans, "Type".blue().bold(), "text");
+    }
+    if mode == Mode::TextToMorse {
+        push_hint(
+            &mut spans,
+            "Ctrl-P".magenta().bold(),
+            if playing { "to stop" } else { "to play" },
+        );
+    }
+    if supports_morse_keying {
+        push_hint(&mut spans, "Tab".cyan().bold(), "to switch mode");
+    }
+    if mode == Mode::MorseToText || !playing {
+        push_hint(&mut spans, "Ctrl-Y".green().bold(), "to copy");
+    }
+    push_hint(&mut spans, "Esc".red().bold(), "to quit");
+    spans.push(" ".into());
+    Line::from(spans)
 }
 
 fn progress(elapsed: Duration, threshold: Duration) -> f64 {
@@ -932,6 +937,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    mod key_hints {
+        use super::super::{Mode, key_hints};
+
+        fn text(mode: Mode, playing: bool, supports_morse_keying: bool) -> String {
+            key_hints(mode, playing, supports_morse_keying)
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        }
+
+        #[test]
+        fn hints_follow_mode_playback_and_terminal_support() {
+            assert_eq!(
+                text(Mode::MorseToText, false, true),
+                " Space to sign | Backspace to delete a word | Tab to switch mode | Ctrl-Y to copy | Esc to quit "
+            );
+            assert_eq!(
+                text(Mode::TextToMorse, false, true),
+                " Type text | Ctrl-P to play | Tab to switch mode | Ctrl-Y to copy | Esc to quit "
+            );
+            assert_eq!(
+                text(Mode::TextToMorse, true, true),
+                " Ctrl-P to stop | Tab to switch mode | Esc to quit "
+            );
+            assert_eq!(
+                text(Mode::TextToMorse, false, false),
+                " Type text | Ctrl-P to play | Ctrl-Y to copy | Esc to quit "
+            );
+            assert_eq!(
+                text(Mode::TextToMorse, true, false),
+                " Ctrl-P to stop | Esc to quit "
+            );
+        }
+    }
+
     mod keying {
         use super::super::{App, InputState, Keying, Mode, Timing};
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -1088,11 +1129,11 @@ mod tests {
 
         #[test]
         fn large_enough_terminal_shows_ui() {
-            let text = render_text(MIN_WIDTH, MIN_HEIGHT);
+            let text = render_text(110, MIN_HEIGHT);
 
             assert!(text.contains("MORSE"));
             assert!(text.contains(
-                "Space to sign | Backspace to delete a word | Ctrl-Y to copy | Esc to quit"
+                "Space to sign | Backspace to delete a word | Tab to switch mode | Ctrl-Y to copy | Esc to quit"
             ));
             assert!(!text.contains("too small"));
         }
@@ -1630,18 +1671,19 @@ mod tests {
             for ch in "SOS".chars() {
                 press(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
             }
-            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            let rows = render_rows(&app, 110, MIN_HEIGHT);
             assert!(rows[0].contains("TEXT"));
-            assert!(rows[0].contains("Tab: Morse -> Text"));
             assert!(rows[2].contains(&format!("SOS{CURSOR}")));
             assert!(rows[5].contains("MORSE"));
             assert!(rows[7].contains("... --- ..."));
-            assert!(rows[9].contains("Type text | Ctrl-P to play | Ctrl-Y to copy | Esc to quit"));
+            assert!(rows[9].contains(
+                "Type text | Ctrl-P to play | Tab to switch mode | Ctrl-Y to copy | Esc to quit"
+            ));
 
             press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
-            let playing_rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            let playing_rows = render_rows(&app, 110, MIN_HEIGHT);
             assert!(playing_rows[4].contains("DIT"));
-            assert!(playing_rows[9].contains(" Ctrl-P to stop | Esc to quit"));
+            assert!(playing_rows[9].contains("Ctrl-P to stop | Tab to switch mode | Esc to quit"));
         }
     }
 
