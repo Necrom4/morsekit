@@ -52,10 +52,16 @@ impl Playback {
         self.steps[self.index]
     }
 
-    pub(crate) fn advance(&mut self) -> Option<PlaybackStep> {
+    pub(crate) fn remaining(&self, dit: Duration) -> Duration {
+        self.current_step()
+            .duration(dit)
+            .saturating_sub(self.step_started_at.elapsed())
+    }
+
+    pub(crate) fn advance(&mut self, dit: Duration) -> Option<PlaybackStep> {
         let next = *self.steps.get(self.index + 1)?;
+        self.step_started_at += self.current_step().duration(dit);
         self.index += 1;
-        self.step_started_at = Instant::now();
         Some(next)
     }
 }
@@ -106,7 +112,21 @@ pub(crate) fn playback_steps(morse: &str) -> Vec<PlaybackStep> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaybackStep, playback_steps};
+    use super::{Duration, Instant, Playback, PlaybackStep, playback_steps};
+
+    #[test]
+    fn late_updates_keep_playback_on_its_original_schedule() {
+        let dit = Duration::from_millis(24);
+        let mut playback = Playback::new(playback_steps(".-"));
+        let start = Instant::now() - dit * 5;
+        playback.step_started_at = start;
+
+        assert_eq!(playback.remaining(dit), Duration::ZERO);
+        assert_eq!(playback.advance(dit), Some(PlaybackStep::ElementGap));
+        assert_eq!(playback.step_started_at, start + dit);
+        assert_eq!(playback.advance(dit), Some(PlaybackStep::Dah));
+        assert_eq!(playback.step_started_at, start + dit * 2);
+    }
 
     #[test]
     fn playback_steps_follow_itu_timing_structure() {

@@ -292,7 +292,10 @@ impl App {
     }
 
     fn handle_events(&mut self) -> io::Result<()> {
-        if poll(POLL_INTERVAL)? {
+        let timeout = self.playback.as_ref().map_or(POLL_INTERVAL, |playback| {
+            playback.remaining(self.timing.dit).min(POLL_INTERVAL)
+        });
+        if poll(timeout)? {
             match read()? {
                 Event::Key(key_event) => self.handle_key_event(key_event),
                 Event::Paste(pasted) => self.handle_paste(&pasted),
@@ -381,10 +384,9 @@ impl App {
                 self.word_gap_at = Some(Instant::now());
             }
         } else if let Some(playback) = &mut self.playback
-            && playback.step_started_at.elapsed()
-                >= playback.current_step().duration(self.timing.dit)
+            && playback.remaining(self.timing.dit).is_zero()
         {
-            match playback.advance() {
+            match playback.advance(self.timing.dit) {
                 Some(step) if step.is_tone() => self.start_tone(),
                 Some(_) => self.stop_tone(),
                 None => self.stop_playback(),
