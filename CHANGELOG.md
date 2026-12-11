@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/Necrom4/morsekit/compare/v0.1.0...v0.1.1) - 2026-12-11
+
+### Bug fixes
+
+- *(playback)* keep Morse steps on schedule
+- *(tui)* fall back to text when the keyboard probe fails
+- *(cli)* accept encode/decode string inputs starting with a dash
+- select a supported default input mode
+- *(translation)* remove multi-whitespace as word gap handling
+- move cursor to document boundaries
+- *(docs.readme)* render configuration tip quote correctly ([#42](https://github.com/Necrom4/morsekit/pull/42))
+
+### Documentation
+
+- *(readme)* update screenshot
+- *(readme)* big cleanup
+- *(stderr)* shorter Kitty keyboard protocol error explanation
+- *(readme)* document text-to-Morse mode, paste, and CLI flags
+- *(readme)* add usage section ([#41](https://github.com/Necrom4/morsekit/pull/41))
+
+### Features
+
+- *(ui)* move meter to its own area
+- single notification state
+- *(ui)* explain unsupported Morse mode switches
+- *(ui)* increase height of result panel
+- *(ui)* dim bottom border
+- preserve line breaks in Morse translation
+- support multiline text editing
+- add text-to-Morse mode, audio playback, paste, and CLI flags
+
+### Refactoring
+
+- *(tui)* remove redundant bracketed paste guard state
+- *(input)* reuse Morse tokens and existing paste boundaries
+- *(ui)* extract meter and panel title helpers
+- extract playback logic into a module
+- *(ui)* share panel layout calculations
+- move ui logic out of main
+- derive Morse-mode text from its input
+- make each mode own its input state
+
+### Style
+
+- *(ui)* add curved border around mode text
+- *(ui)* move Tab hint to Key Hint on bottom bar
+- *(ui)* uniformize key hint format and colors
+- *(ui)* remove "Playing ..." key hint
+
+### Tests
+
+- cover translation state transitions
+
 ## [0.1.0](https://github.com/Necrom4/morsekit/releases/tag/v0.1.0) - 2026-12-06
 
 ### Bug fixes
