@@ -197,6 +197,7 @@ struct App {
     pitch: f32,
     too_small: bool,
     copied_at: Option<Instant>,
+    unsupported_mode_at: Option<Instant>,
     deleted_at: Option<Instant>,
     word_gap_at: Option<Instant>,
     cursor_blink_started_at: Instant,
@@ -223,6 +224,7 @@ impl App {
             pitch,
             too_small: false,
             copied_at: None,
+            unsupported_mode_at: None,
             deleted_at: None,
             word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
@@ -338,6 +340,11 @@ impl App {
     }
 
     fn toggle_mode(&mut self) {
+        if !self.supports_morse_keying && self.input.mode() == Mode::TextToMorse {
+            self.copied_at = None;
+            self.unsupported_mode_at = Some(Instant::now());
+            return;
+        }
         if !self.supports_morse_keying || matches!(self.input.keying(), Keying::Down { .. }) {
             return;
         }
@@ -498,12 +505,18 @@ impl App {
             && execute!(io::stdout(), CopyToClipboard::to_clipboard_from(&output)).is_ok()
         {
             self.copied_at = Some(Instant::now());
+            self.unsupported_mode_at = None;
         }
     }
 
     fn recently_copied(&self) -> bool {
         self.copied_at
             .is_some_and(|copied_at| copied_at.elapsed() < COPIED_MESSAGE_DURATION)
+    }
+
+    fn recently_rejected_mode_switch(&self) -> bool {
+        self.unsupported_mode_at
+            .is_some_and(|at| at.elapsed() < COPIED_MESSAGE_DURATION)
     }
 
     fn restart_cursor_blink(&mut self) {

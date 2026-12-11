@@ -113,7 +113,13 @@ impl Widget for &App {
                 .render(top, buf);
         }
 
-        let instructions = if self.recently_copied() {
+        let instructions = if self.recently_rejected_mode_switch() {
+            Line::from(
+                " Morse input requires Kitty keyboard protocol support "
+                    .red()
+                    .bold(),
+            )
+        } else if self.recently_copied() {
             Line::from(" Copied to clipboard ".green().bold())
         } else {
             key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
@@ -549,6 +555,39 @@ mod tests {
 
             assert!(text.contains("Copied to clipboard"));
             assert!(!text.contains("Ctrl-Y to copy"));
+        }
+
+        #[test]
+        fn unsupported_mode_switch_shows_temporary_red_warning() {
+            use ratatui::style::Color;
+
+            let mut app = app();
+            app.input = InputState::new(Mode::TextToMorse);
+            app.supports_morse_keying = false;
+            app.handle_paste("hello");
+            app.handle_key_event(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+            assert!(app.playback.is_some());
+            app.copied_at = Some(Instant::now());
+            app.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+
+            assert_eq!(app.input.mode(), Mode::TextToMorse);
+            assert_eq!(app.input.text(), "hello");
+            assert!(app.playback.is_some());
+            let area = Rect::new(0, 0, 110, MIN_HEIGHT);
+            let mut buffer = Buffer::empty(area);
+            app.render(area, &mut buffer);
+            let row = &buffer.content()[9 * 110..10 * 110];
+            let text: String = row.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("Morse input requires Kitty keyboard protocol support"));
+            assert!(!text.contains("Copied to clipboard"));
+            let warning = row.iter().find(|cell| cell.symbol() == "M").unwrap();
+            assert_eq!(warning.fg, Color::Red);
+
+            app.unsupported_mode_at = Instant::now().checked_sub(COPIED_MESSAGE_DURATION);
+            app.playback = None;
+            let text = render_app(&app, 110, MIN_HEIGHT);
+            assert!(!text.contains("Morse input requires terminal key release support"));
+            assert!(text.contains("Ctrl-Y to copy"));
         }
 
         #[test]
