@@ -69,10 +69,22 @@ struct Args {
     #[arg(long, value_enum)]
     mode: Option<Mode>,
     /// Encode text to Morse code and exit
-    #[arg(short, long, value_name = "TEXT", conflicts_with = "decode")]
+    #[arg(
+        short,
+        long,
+        value_name = "TEXT",
+        conflicts_with = "decode",
+        allow_hyphen_values = true
+    )]
     encode: Option<String>,
     /// Decode Morse code to text and exit
-    #[arg(short, long, value_name = "MORSE", conflicts_with = "encode")]
+    #[arg(
+        short,
+        long,
+        value_name = "MORSE",
+        conflicts_with = "encode",
+        allow_hyphen_values = true
+    )]
     decode: Option<String>,
     /// Mute beep sound
     #[arg(short, long)]

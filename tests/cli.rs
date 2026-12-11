@@ -116,6 +116,20 @@ fn decode_flag_translates_morse_to_text_and_exits() {
 }
 
 #[test]
+fn decode_accepts_morse_starting_with_a_dash() {
+    for flag in ["-d", "--decode"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_morsekit"))
+            .args([flag, "- ..."])
+            .output()
+            .expect("decode should run successfully");
+
+        assert!(output.status.success(), "{flag}: {output:?}");
+        assert_eq!(output.stdout, b"TS\n");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
 fn decode_flag_handles_extra_spaces_without_splitting_words() {
     let output = Command::new(env!("CARGO_BIN_EXE_morsekit"))
         .args([
