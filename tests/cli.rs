@@ -1,4 +1,43 @@
-use std::process::Command;
+use std::{
+    io::Write,
+    process::{Command, Output, Stdio},
+};
+
+fn run_with_stdin(args: &[&str], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_morsekit"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("morsekit should start");
+    {
+        let mut pipe = child.stdin.take().expect("stdin should be piped");
+        pipe.write_all(stdin.as_bytes())
+            .expect("stdin should accept input");
+    }
+    child.wait_with_output().expect("morsekit should finish")
+}
+
+#[test]
+fn decode_reads_morse_from_stdin_when_no_value_is_given() {
+    for flag in ["-d", "--decode"] {
+        let output = run_with_stdin(&[flag], ". -\n");
+
+        assert!(output.status.success(), "{flag}: {output:?}");
+        assert_eq!(output.stdout, b"ET\n");
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+fn encode_reads_text_from_stdin_when_no_value_is_given() {
+    let output = run_with_stdin(&["--encode"], "Hi\n");
+
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b".... ..\n");
+    assert!(output.stderr.is_empty());
+}
 
 #[test]
 fn help_flag_prints_usage_and_exits_successfully() {

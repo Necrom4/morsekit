@@ -46,6 +46,14 @@ Open `morsekit` in its default `morse -> text` TUI mode (or `text -> morse` for 
 morsekit
 ```
 
+Piped input works too. Text piped in is pasted into the TUI input, and `--encode` / `--decode` read stdin when no value is given:
+
+```sh
+echo ". -" | morsekit
+echo ". -" | morsekit --decode   # ET
+echo "Hi" | morsekit --encode    # .... ..
+```
+
 > [!TIP]
 > See `morsekit --help`, for other available modes and configuration.
 
