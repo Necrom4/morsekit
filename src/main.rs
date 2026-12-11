@@ -768,31 +768,29 @@ impl Widget for &App {
             match mode {
                 Mode::MorseToText => Line::from(vec![
                     " Space".blue().bold(),
-                    " to sign | ".into(),
-                    "Backspace".yellow().bold(),
-                    " to delete a word | ".into(),
-                    "Ctrl-Y".green().bold(),
-                    " to copy | ".into(),
-                    "Esc".red().bold(),
+                    " to sign |".into(),
+                    " Backspace".yellow().bold(),
+                    " to delete a word |".into(),
+                    " Ctrl-Y".green().bold(),
+                    " to copy |".into(),
+                    " Esc".red().bold(),
                     " to quit ".into(),
                 ]),
                 Mode::TextToMorse if self.playback.is_some() => Line::from(vec![
-                    " Ctrl-P".yellow().bold(),
-                    " to stop | ".into(),
-                    "Esc".red().bold(),
+                    " Ctrl-P".magenta().bold(),
+                    " to stop |".into(),
+                    " Esc".red().bold(),
                     " to quit ".into(),
                 ]),
                 Mode::TextToMorse => Line::from(vec![
                     " Type".blue().bold(),
-                    " text | ".into(),
-                    "Bksp".yellow().bold(),
-                    " del | ".into(),
-                    "Ctrl-P".cyan().bold(),
-                    " play | ".into(),
-                    "Ctrl-Y".green().bold(),
-                    " copy | ".into(),
-                    "Esc".red().bold(),
-                    " quit ".into(),
+                    " text |".into(),
+                    " Ctrl-P".magenta().bold(),
+                    " to play |".into(),
+                    " Ctrl-Y".green().bold(),
+                    " to copy |".into(),
+                    " Esc".red().bold(),
+                    " to quit ".into(),
                 ]),
             }
         };
@@ -1638,9 +1636,7 @@ mod tests {
             assert!(rows[2].contains(&format!("SOS{CURSOR}")));
             assert!(rows[5].contains("MORSE"));
             assert!(rows[7].contains("... --- ..."));
-            assert!(
-                rows[9].contains("Type text | Bksp del | Ctrl-P play | Ctrl-Y copy | Esc quit")
-            );
+            assert!(rows[9].contains("Type text | Ctrl-P to play | Ctrl-Y to copy | Esc to quit"));
 
             press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             let playing_rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
