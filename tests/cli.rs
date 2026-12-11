@@ -116,7 +116,6 @@ fn decode_flag_translates_morse_to_text_and_exits() {
 }
 
 #[test]
-#[ignore = "known issue: extra spaces in Morse input create unwanted word gaps"]
 fn decode_flag_handles_extra_spaces_without_splitting_words() {
     let output = Command::new(env!("CARGO_BIN_EXE_morsekit"))
         .args([

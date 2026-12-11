@@ -1777,7 +1777,6 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "known issue: extra spaces in Morse input create unwanted word gaps"]
         fn pasting_morse_with_extra_spaces_preserves_the_intended_words() {
             let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
             app.handle_paste(".... . .-.. .-.. --- /      .-- ---      .-. .-.. -..");

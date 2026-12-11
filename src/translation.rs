@@ -116,7 +116,6 @@ fn normalize_morse_char(c: char) -> char {
 pub(crate) fn normalize_morse_tokens(input: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
     let mut token = String::new();
-    let mut space_run = 0usize;
 
     let push_word_sep = |tokens: &mut Vec<String>| {
         if !tokens.is_empty() && tokens.last().map(String::as_str) != Some("/") {
@@ -134,15 +133,9 @@ pub(crate) fn normalize_morse_tokens(input: &str) -> Vec<String> {
         if matches!(c, '\n' | '\r' | '/' | '|') {
             flush_token(&mut token, &mut tokens);
             push_word_sep(&mut tokens);
-            space_run = 0;
         } else if c.is_whitespace() {
             flush_token(&mut token, &mut tokens);
-            space_run += 1;
-            if space_run == 2 {
-                push_word_sep(&mut tokens);
-            }
         } else {
-            space_run = 0;
             token.push(normalize_morse_char(c));
         }
     }
@@ -261,16 +254,21 @@ mod tests {
     }
 
     #[test]
-    fn decode_morse_supports_slash_and_multi_space_word_gaps() {
+    fn decode_morse_uses_explicit_word_separators() {
         assert_eq!(
             decode_morse(".... . .-.. .-.. --- / .-- --- .-. .-.. -.."),
             "HELLO WORLD"
         );
         assert_eq!(
             decode_morse(".... . .-.. .-.. ---   .-- --- .-. .-.. -.."),
-            "HELLO WORLD"
+            "HELLOWORLD"
         );
         assert_eq!(decode_morse(".-   /   -..."), "A B");
+        assert_eq!(
+            decode_morse(".... . .-.. .-.. --- /      .-- ---      .-. .-.. -.."),
+            "HELLO WORLD"
+        );
+        assert_eq!(decode_morse(".- | -...   -.-.\n.-   -..."), "A BC\nAB");
         assert_eq!(decode_morse("... --- ... /"), "SOS");
     }
 }
