@@ -11,12 +11,15 @@ use ratatui::{
 };
 use std::time::Duration;
 
-const MORSE_PANEL_HEIGHT_PERCENT: u16 = 50;
+const INPUT_PANEL_HEIGHT: u16 = 7;
+const MIN_OUTPUT_PANEL_HEIGHT: u16 = 5;
 const PANEL_PADDING: u16 = 1;
 
 pub(crate) fn panel_areas(area: Rect) -> [Rect; 2] {
     Layout::vertical([
-        Constraint::Percentage(MORSE_PANEL_HEIGHT_PERCENT),
+        Constraint::Length(
+            INPUT_PANEL_HEIGHT.min(area.height.saturating_sub(MIN_OUTPUT_PANEL_HEIGHT)),
+        ),
         Constraint::Fill(1),
     ])
     .areas(area)
@@ -318,7 +321,7 @@ mod tests {
     }
 
     mod layout {
-        use super::super::progress;
+        use super::super::{panel_areas, progress};
         use crate::{
             App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, InputState, Keying,
             MIN_HEIGHT, MIN_WIDTH, Mode, Timing, is_too_small,
@@ -369,6 +372,14 @@ mod tests {
         #[test]
         fn minimum_size_is_accepted() {
             assert!(!is_too_small(MIN_WIDTH, MIN_HEIGHT));
+        }
+
+        #[test]
+        fn output_panel_receives_extra_height() {
+            let [top, bottom] = panel_areas(Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT));
+            assert_eq!((top.height, bottom.height), (5, 5));
+            let [top, bottom] = panel_areas(Rect::new(0, 0, MIN_WIDTH, 40));
+            assert_eq!((top.height, bottom.height), (7, 33));
         }
 
         #[test]
