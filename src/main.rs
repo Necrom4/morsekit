@@ -578,7 +578,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let keyboard_enhanced = supports_keyboard_enhancement()?;
+    let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
     let Some(mode) = args.initial_mode(keyboard_enhanced) else {
         eprintln!(
             "error: this terminal does not support the Kitty keyboard protocol, see https://sw.kovidgoyal.net/kitty/keyboard-protocol/"
