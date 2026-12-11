@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     Mode, Timing,
     text_layout::TextLayout,
-    translation::{decode, encode_text, normalize_morse_tokens},
+    translation::{decode_morse, encode_text, normalize_morse_tokens},
 };
 
 pub(crate) enum InputState {
@@ -39,17 +39,16 @@ impl InputState {
         *self = match self {
             Self::Keying(input) => {
                 input.commit_pending();
-                Self::Typing(TextInput::new(std::mem::take(&mut input.text)))
+                Self::Typing(TextInput::new(input.displayed_text()))
             }
             Self::Typing(input) => {
                 let mut morse = std::mem::take(&mut input.morse);
-                if !morse.is_empty() {
+                if !morse.is_empty() && !morse.ends_with(char::is_whitespace) {
                     morse.push(' ');
                 }
                 Self::Keying(MorseInput {
                     pending_start: morse.len(),
                     morse,
-                    text: std::mem::take(&mut input.text),
                     ..MorseInput::default()
                 })
             }
@@ -58,7 +57,7 @@ impl InputState {
 
     pub(crate) fn text(&self) -> Cow<'_, str> {
         match self {
-            Self::Keying(input) => input.displayed_text(),
+            Self::Keying(input) => Cow::Owned(input.displayed_text()),
             Self::Typing(input) => Cow::Borrowed(&input.text),
         }
     }
@@ -87,7 +86,6 @@ pub(crate) enum Keying {
 #[derive(Default)]
 pub(crate) struct MorseInput {
     morse: String,
-    text: String,
     // The uncommitted letter is the suffix starting here.
     pending_start: usize,
     keying: Keying,
@@ -154,13 +152,12 @@ impl MorseInput {
             if index > 0 {
                 self.morse.truncate(self.morse.trim_end_matches(' ').len());
                 self.morse.push('\n');
-                self.text.push('\n');
                 self.pending_start = self.morse.len();
             }
             let tokens = normalize_morse_tokens(line);
             if !tokens.is_empty()
                 && !self.morse.is_empty()
-                && !self.text.ends_with(char::is_whitespace)
+                && !self.displayed_text().ends_with(char::is_whitespace)
             {
                 self.append_token("/");
             }
@@ -172,13 +169,7 @@ impl MorseInput {
     }
 
     pub(crate) fn delete_word(&mut self) {
-        let pending_new_word = !self.pending().is_empty()
-            && self.morse[..self.pending_start].ends_with("/ ")
-            && self.text.ends_with(char::is_whitespace);
-        delete_last_word(&mut self.morse, "/ ");
-        if !pending_new_word {
-            delete_last_text_word(&mut self.text);
-        }
+        delete_last_morse_word(&mut self.morse);
         self.pending_start = self.morse.len();
         self.keying = Keying::Idle;
     }
@@ -189,8 +180,6 @@ impl MorseInput {
 
     fn commit_pending(&mut self) {
         if self.pending_start < self.morse.len() {
-            let decoded = decode(self.pending());
-            self.text.push(decoded);
             self.morse.push(' ');
             self.pending_start = self.morse.len();
         }
@@ -201,19 +190,17 @@ impl MorseInput {
         self.commit_pending();
     }
 
+    #[cfg(test)]
     fn pending(&self) -> &str {
         &self.morse[self.pending_start..]
     }
 
-    fn displayed_text(&self) -> Cow<'_, str> {
-        let pending = self.pending();
-        if pending.is_empty() {
-            Cow::Borrowed(&self.text)
-        } else {
-            let mut text = self.text.clone();
-            text.push(decode(pending));
-            Cow::Owned(text)
+    fn displayed_text(&self) -> String {
+        let mut text = decode_morse(&self.morse);
+        if self.morse.trim_end_matches(' ').ends_with('/') {
+            text.push(' ');
         }
+        text
     }
 }
 
@@ -365,24 +352,23 @@ fn word_start(text: &str) -> usize {
         .map_or(0, |(i, ch)| i + ch.len_utf8())
 }
 
-fn delete_last_text_word(text: &mut String) {
-    let end = word_start(text);
-    text.truncate(end);
-}
-
-fn delete_last_word(text: &mut String, separator: &str) {
-    let trimmed = text.trim_end_matches(|c: char| separator.contains(c));
-    let end = trimmed
-        .rfind(separator)
-        .map_or(0, |index| index + separator.len());
-    text.truncate(end);
+fn delete_last_morse_word(morse: &mut String) {
+    let trimmed = morse.trim_end_matches(|ch: char| ch == '/' || ch.is_whitespace());
+    let end = trimmed.rfind(['/', '\n']).map_or(0, |index| {
+        let after = index + 1;
+        if morse.as_bytes()[index] == b'/' && morse.as_bytes().get(after) == Some(&b' ') {
+            after + 1
+        } else {
+            after
+        }
+    });
+    morse.truncate(end);
 }
 
 #[cfg(test)]
 impl InputState {
-    pub(crate) fn morse_fixture(text: &str, morse: &str, pending: &str, keying: Keying) -> Self {
+    pub(crate) fn morse_fixture(morse: &str, pending: &str, keying: Keying) -> Self {
         Self::Keying(MorseInput {
-            text: text.into(),
             morse: format!("{morse}{pending}"),
             pending_start: morse.len(),
             keying,
@@ -406,7 +392,7 @@ impl InputState {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputState, TextEdit, TextInput, delete_last_word};
+    use super::{InputState, TextEdit, TextInput, delete_last_morse_word, word_start};
     use crate::Mode;
 
     #[test]
@@ -451,26 +437,55 @@ mod tests {
         };
         text.edit(TextEdit::Paste("one\ntwo"));
         input.toggle();
-        assert_eq!(input.text(), "one\ntwo");
+        assert_eq!(input.text(), "ONE\nTWO");
         let InputState::Keying(morse) = &mut input else {
             unreachable!()
         };
         morse.delete_word();
-        assert_eq!(input.text(), "one\n");
+        assert_eq!(input.text(), "ONE\n");
         let InputState::Keying(morse) = &mut input else {
             unreachable!()
         };
         morse.paste("-");
-        assert_eq!(input.text(), "one\nT");
+        assert_eq!(input.text(), "ONE\nT");
         input.toggle();
-        assert_eq!(input.text(), "one\nT");
+        assert_eq!(input.text(), "ONE\nT");
+    }
+
+    #[test]
+    fn mode_switches_translate_from_the_active_input() {
+        let mut input = InputState::new(Mode::TextToMorse);
+        let InputState::Typing(text) = &mut input else {
+            unreachable!()
+        };
+        text.edit(TextEdit::Paste("hello   wørld\nx"));
+        input.toggle();
+        assert_eq!(input.text(), "HELLO W_RLD\nX");
+        input.toggle();
+        assert_eq!(input.text(), "HELLO W_RLD\nX");
+        assert_eq!(
+            input.morse(),
+            ".... . .-.. .-.. --- / .-- _ .-. .-.. -..\n-..-"
+        );
+    }
+
+    #[test]
+    fn switching_from_invalid_morse_uses_the_decoded_placeholder() {
+        let mut input = InputState::new(Mode::MorseToText);
+        let InputState::Keying(morse) = &mut input else {
+            unreachable!()
+        };
+        morse.paste("......");
+        assert_eq!(input.morse(), "...... ");
+        input.toggle();
+        assert_eq!(input.text(), "_");
+        assert_eq!(input.morse(), "_");
     }
 
     #[test]
     fn deleting_pending_morse_after_newline_preserves_previous_word() {
         let mut input = InputState::morse_fixture(
-            "one\n",
-            "--- -. . / ",
+            "--- -. .\n",
             ".",
             super::Keying::Waiting {
                 since: std::time::Instant::now(),
@@ -481,8 +496,8 @@ mod tests {
             unreachable!()
         };
         morse.delete_word();
-        assert_eq!(input.text(), "one\n");
-        assert_eq!(input.morse(), "--- -. . / ");
+        assert_eq!(input.text(), "ONE\n");
+        assert_eq!(input.morse(), "--- -. .\n");
     }
 
     #[test]
@@ -496,44 +511,44 @@ mod tests {
         assert_eq!(input.cursor(), 4);
     }
 
-    fn deleted(text: &str, separator: &str) -> String {
+    fn deleted(text: &str) -> String {
         let mut text = text.to_string();
-        delete_last_word(&mut text, separator);
+        delete_last_morse_word(&mut text);
         text
     }
 
     #[test]
     fn removes_unfinished_last_word() {
-        assert_eq!(deleted("HELLO WO", " "), "HELLO ");
+        assert_eq!(word_start("HELLO WO"), 6);
     }
 
     #[test]
     fn removes_finished_last_word() {
-        assert_eq!(deleted("HELLO WORLD ", " "), "HELLO ");
+        assert_eq!(word_start("HELLO WORLD "), 6);
     }
 
     #[test]
     fn removes_only_word() {
-        assert_eq!(deleted("HELLO", " "), "");
+        assert_eq!(word_start("HELLO"), 0);
     }
 
     #[test]
     fn empty_text_stays_empty() {
-        assert_eq!(deleted("", " "), "");
+        assert_eq!(word_start(""), 0);
     }
 
     #[test]
     fn removes_unfinished_morse_word() {
-        assert_eq!(deleted(".... .. / .-- --- ", "/ "), ".... .. / ");
+        assert_eq!(deleted(".... .. / .-- --- "), ".... .. / ");
     }
 
     #[test]
     fn removes_finished_morse_word() {
-        assert_eq!(deleted(".... .. / .-- --- / ", "/ "), ".... .. / ");
+        assert_eq!(deleted(".... .. / .-- --- / "), ".... .. / ");
     }
 
     #[test]
     fn removes_morse_letter_in_progress() {
-        assert_eq!(deleted(".... .. / .-", "/ "), ".... .. / ");
+        assert_eq!(deleted(".... .. / .-"), ".... .. / ");
     }
 }

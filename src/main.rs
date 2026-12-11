@@ -744,17 +744,17 @@ impl Widget for &App {
                 }
             }
         } else {
-            let mut top_line = Line::from(top_content);
-            top_line.push_span(CURSOR);
-            let top_lines = Paragraph::new(top_line.clone())
+            let with_cursor = format!("{top_content}{CURSOR}");
+            let top_lines = Paragraph::new(Text::from(with_cursor.as_str()))
                 .wrap(Wrap { trim: true })
                 .line_count(inner_top.width);
             let top_scroll = bottom_scroll(top_lines, inner_top.height);
-            top_line = Line::from(top_content);
-            if self.cursor_visible() {
-                top_line.push_span(CURSOR);
-            }
-            Paragraph::new(top_line)
+            let displayed = if self.cursor_visible() {
+                with_cursor.as_str()
+            } else {
+                top_content
+            };
+            Paragraph::new(Text::from(displayed))
                 .left_aligned()
                 .wrap(Wrap { trim: true })
                 .scroll((top_scroll, 0))
@@ -996,7 +996,6 @@ mod tests {
             let mut app = app();
             app.input = InputState::morse_fixture(
                 "",
-                "",
                 "-",
                 Keying::Waiting {
                     since: Instant::now() - Duration::from_secs(6),
@@ -1207,7 +1206,6 @@ mod tests {
         fn displayed_text_includes_the_letter_in_progress() {
             let mut app = app();
             app.input = InputState::morse_fixture(
-                "SO",
                 "... --- ",
                 "-",
                 Keying::Waiting {
@@ -1232,7 +1230,7 @@ mod tests {
         fn cursor_wraps_with_the_morse_text() {
             let mut app = app();
             let inner_width = usize::from(MIN_WIDTH) - 4;
-            app.input = InputState::morse_fixture("", &".".repeat(inner_width), "", Keying::Idle);
+            app.input = InputState::morse_fixture(&".".repeat(inner_width), "", Keying::Idle);
 
             // At the minimum height the top panel only fits one row of text.
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT * 2);
@@ -1255,16 +1253,14 @@ mod tests {
         fn overflowing_panels_show_the_latest_wrapped_lines() {
             let mut app = app();
             app.input = InputState::morse_fixture(
-                &format!("{} END", "A".repeat(usize::from(MIN_WIDTH) - 4)),
-                &format!("{} -", ".".repeat(usize::from(MIN_WIDTH) - 4)),
+                &format!("{} / . -. -..", ".- ".repeat(usize::from(MIN_WIDTH) - 4)),
                 "",
                 Keying::Idle,
             );
 
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(rows[2].contains(&format!("-{CURSOR}")));
+            assert!(rows[2].contains(&format!("-..{CURSOR}")));
             assert!(rows[7].contains("END"));
-            assert!(!rows[2].contains('.'));
             assert!(!rows[7].contains('A'));
         }
 
@@ -1272,8 +1268,7 @@ mod tests {
         fn scroll_updates_after_resize_and_deletion() {
             let mut app = app();
             app.input = InputState::morse_fixture(
-                &format!("{} ENDWORD", "A".repeat(usize::from(MIN_WIDTH) - 9)),
-                &format!("{} / --------", ".".repeat(usize::from(MIN_WIDTH) - 9)),
+                &format!("{} / . -. -..", ".- ".repeat(usize::from(MIN_WIDTH) - 9)),
                 "",
                 Keying::Idle,
             );
@@ -1293,7 +1288,6 @@ mod tests {
         fn blinking_cursor_does_not_change_scroll_position() {
             let mut app = app();
             app.input = InputState::morse_fixture(
-                "",
                 &".".repeat(usize::from(MIN_WIDTH) - 4),
                 "",
                 Keying::Idle,
@@ -1422,7 +1416,6 @@ mod tests {
         fn tab_switches_modes_and_preserves_content() {
             let mut app = app_in_mode(Mode::MorseToText);
             app.input = InputState::morse_fixture(
-                "SO",
                 "... --- ",
                 "...",
                 Keying::Waiting {
@@ -1474,7 +1467,7 @@ mod tests {
 
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
             assert_eq!(app.input.mode(), Mode::MorseToText);
-            assert_eq!(app.input.text(), "Ea");
+            assert_eq!(app.input.text(), "EA");
             assert_eq!(app.input.morse(), ". .- ");
             assert!(app.input.pending().is_empty());
         }
@@ -1491,6 +1484,17 @@ mod tests {
             press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
             assert_eq!(app.input.morse(), "_ ");
             assert_eq!(app.input.text(), "_");
+        }
+
+        #[test]
+        fn switching_to_morse_renders_each_explicit_line() {
+            let mut app = app();
+            app.handle_paste("E\nT");
+            press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT * 2);
+            assert!(rows[2].contains('.'));
+            assert!(rows[3].contains('-'));
+            assert_eq!(app.input.text(), "E\nT");
         }
 
         #[test]
@@ -1688,7 +1692,6 @@ mod tests {
         fn pasting_morse_appends_cleanly_after_existing_and_pending_input() {
             let mut app = App::new(Mode::MorseToText, true, timing(), None, 600.0);
             app.input = InputState::morse_fixture(
-                "H",
                 ".... ",
                 "..",
                 Keying::Waiting {
