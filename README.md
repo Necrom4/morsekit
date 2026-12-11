@@ -1,18 +1,18 @@
 # morsekit
 
-A terminal Morse code keyer with live translation.
+A terminal CLI kit for morse code.
 
-<img width="864" height="542" alt="Screenshot 2026-12-05 at 13 19 13_cropped" src="https://github.com/user-attachments/assets/c9df7eba-3fe2-46cd-9674-07612f7f4b6c" />
+<img width="922" height="604" alt="morsekit" src="https://github.com/user-attachments/assets/832a4ef1-5af7-448f-95c4-d516a49c7ec8" />
 
 ## Features
 
-- Live morse keying with audio feedback.
-- Live translation of keyed input.
-- Copy result.
+- Live morse keying with audio and visual feedback.
+- Morse ↔ Text translation.
+- Play back translated Morse code audio.
 
 ## Requirements
 
-- Terminal support for key press and release events (nvim/tmux inside a supported terminal will not work).
+- Terminal supporting the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) (required for morse keying).
 - Rust 1.95 or newer when installing with Cargo or building from source.
 - ALSA development headers for sound on Linux (e.g. `libasound2-dev` on Debian and Ubuntu).
 
@@ -40,21 +40,14 @@ cargo run --release
 
 ## Usage
 
-1. Run `morsekit`.
+Open `morsekit` in its default `morse -> text` TUI mode (or `text -> morse` for terminals that do not support keying instead).
+
+```sh
+morsekit
+```
 
 > [!TIP]
-> See `morsekit --help` to configure WPM, pitch and more.
-
-2. Press the Space bar to start keying.
-3. Your input appears in the upper box, and its translation in the bottom one.
-
-## Roadmap
-
-- [ ] Text -> Morse translation.
-- [ ] Play audio of morse translation result.
-- [ ] Morse code table pop up.
-- [ ] Double paddle input.
-- [ ] CLI translation and modes.
+> See `morsekit --help`, for other available modes and configuration.
 
 ## Contributing
 
