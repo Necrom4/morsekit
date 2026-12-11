@@ -17,7 +17,7 @@ use ratatui::{
         execute,
         terminal::supports_keyboard_enhancement,
     },
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
 };
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::SineWave};
 use std::{
@@ -32,8 +32,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const COPIED_MESSAGE_DURATION: Duration = Duration::from_secs(2);
 const CURSOR: &str = "█";
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
-const MORSE_PANEL_HEIGHT_PERCENT: u16 = 50;
-const PANEL_PADDING: u16 = 1;
 
 const TONE_AMPLITUDE: f32 = 0.20;
 
@@ -269,7 +267,9 @@ impl App {
             deleted_at: None,
             word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
-            text_width: MIN_WIDTH.saturating_sub(4),
+            text_width: ui::panel_block()
+                .inner(Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT))
+                .width,
             text_viewport: 0,
             exit: false,
         }
@@ -292,13 +292,10 @@ impl App {
     }
 
     fn update_text_viewport(&mut self, width: u16, height: u16) {
-        let [top, _] = Layout::vertical([
-            Constraint::Percentage(MORSE_PANEL_HEIGHT_PERCENT),
-            Constraint::Fill(1),
-        ])
-        .areas(Rect::new(0, 0, width, height));
-        self.text_width = top.width.saturating_sub(4).max(1);
-        let visible_height = usize::from(top.height.saturating_sub(4));
+        let [top, _] = ui::panel_areas(Rect::new(0, 0, width, height));
+        let inner = ui::panel_block().inner(top);
+        self.text_width = inner.width.max(1);
+        let visible_height = usize::from(inner.height);
         if let InputState::Typing(input) = &self.input {
             let layout = TextLayout::new(input.text(), self.text_width);
             let (row, _) = layout.position(input.cursor());

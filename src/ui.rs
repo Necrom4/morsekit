@@ -1,6 +1,5 @@
 use crate::{
-    App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, MORSE_PANEL_HEIGHT_PERCENT, Mode,
-    PANEL_PADDING, TextLayout, is_too_small,
+    App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, Mode, TextLayout, is_too_small,
 };
 use ratatui::{
     buffer::Buffer,
@@ -11,6 +10,23 @@ use ratatui::{
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
 };
 use std::time::Duration;
+
+const MORSE_PANEL_HEIGHT_PERCENT: u16 = 50;
+const PANEL_PADDING: u16 = 1;
+
+pub(crate) fn panel_areas(area: Rect) -> [Rect; 2] {
+    Layout::vertical([
+        Constraint::Percentage(MORSE_PANEL_HEIGHT_PERCENT),
+        Constraint::Fill(1),
+    ])
+    .areas(area)
+}
+
+pub(crate) fn panel_block() -> Block<'static> {
+    Block::bordered()
+        .border_set(border::ROUNDED)
+        .padding(Padding::uniform(PANEL_PADDING))
+}
 
 impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
@@ -29,11 +45,7 @@ impl Widget for &App {
             return;
         }
 
-        let layout = Layout::vertical([
-            Constraint::Percentage(MORSE_PANEL_HEIGHT_PERCENT),
-            Constraint::Fill(1),
-        ]);
-        let [top, bottom] = layout.areas(area);
+        let [top, bottom] = panel_areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
         let mode = self.input.mode();
@@ -136,12 +148,10 @@ impl Widget for &App {
             Mode::TextToMorse => ("TEXT", "MORSE"),
         };
 
-        let block_top = Block::bordered()
+        let block_top = panel_block()
             .title(Line::from(vec!["─┐".into(), top_label.bold(), "┌─".into()]).left_aligned())
             .title(title.centered())
-            .title_bottom(meter.centered())
-            .border_set(border::ROUNDED)
-            .padding(Padding::uniform(PANEL_PADDING));
+            .title_bottom(meter.centered());
         let inner_top = block_top.inner(top);
         let text = self.input.text();
         let morse = self.input.morse();
@@ -197,11 +207,9 @@ impl Widget for &App {
         } else {
             key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
         };
-        let block_bottom = Block::bordered()
+        let block_bottom = panel_block()
             .title(Line::from(vec!["─┐".into(), bottom_label.bold(), "┌─".into()]).left_aligned())
-            .title_bottom(instructions.centered())
-            .border_set(border::ROUNDED)
-            .padding(Padding::uniform(PANEL_PADDING));
+            .title_bottom(instructions.centered());
         let inner_bottom = block_bottom.inner(bottom);
         let bottom_lines = Paragraph::new(bottom_content)
             .wrap(Wrap { trim: true })
