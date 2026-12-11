@@ -557,12 +557,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let keyboard_enhanced = supports_keyboard_enhancement()?;
     let Some(mode) = args.initial_mode(keyboard_enhanced) else {
-        eprintln!("error: this terminal does not support the Kitty keyboard protocol");
-        eprintln!("  your terminal won't pick up `KeyEventKind::Release`");
         eprintln!(
-            "  help: consider using one of the listed terminals, see https://sw.kovidgoyal.net/kitty/keyboard-protocol/"
+            "error: this terminal does not support the Kitty keyboard protocol, see https://sw.kovidgoyal.net/kitty/keyboard-protocol/"
         );
-        eprintln!("  help: or run with `--mode text` / `--encode` for text-to-Morse translation");
         std::process::exit(1);
     };
     let timing = Timing::from_args(&args);
