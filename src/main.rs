@@ -121,22 +121,18 @@ impl Args {
     }
 }
 
-struct BracketedPasteGuard {
-    enabled: bool,
-}
+struct BracketedPasteGuard;
 
 impl BracketedPasteGuard {
     fn enable() -> io::Result<Self> {
         execute!(io::stdout(), EnableBracketedPaste)?;
-        Ok(Self { enabled: true })
+        Ok(Self)
     }
 }
 
 impl Drop for BracketedPasteGuard {
     fn drop(&mut self) {
-        if self.enabled {
-            let _ = execute!(io::stdout(), DisableBracketedPaste);
-        }
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
     }
 }
 
