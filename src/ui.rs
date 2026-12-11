@@ -16,14 +16,19 @@ const INPUT_PANEL_HEIGHT: u16 = 7;
 const MIN_OUTPUT_PANEL_HEIGHT: u16 = 5;
 const PANEL_PADDING: u16 = 1;
 
-pub(crate) fn panel_areas(area: Rect) -> [Rect; 2] {
+pub(crate) fn panel_areas(area: Rect) -> [Rect; 3] {
     Layout::vertical([
         Constraint::Length(
-            INPUT_PANEL_HEIGHT.min(area.height.saturating_sub(MIN_OUTPUT_PANEL_HEIGHT)),
+            INPUT_PANEL_HEIGHT.min(area.height.saturating_sub(MIN_OUTPUT_PANEL_HEIGHT + 1)),
         ),
+        Constraint::Length(1),
         Constraint::Fill(1),
     ])
     .areas(area)
+}
+
+pub(crate) fn input_panel_block() -> Block<'static> {
+    panel_block().padding(Padding::new(PANEL_PADDING, PANEL_PADDING, PANEL_PADDING, 0))
 }
 
 pub(crate) fn panel_block() -> Block<'static> {
@@ -49,7 +54,7 @@ impl Widget for &App {
             return;
         }
 
-        let [top, bottom] = panel_areas(area);
+        let [top, meter_area, bottom] = panel_areas(area);
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
         let mode = self.input.mode();
@@ -60,10 +65,9 @@ impl Widget for &App {
             Mode::TextToMorse => ("TEXT", "MORSE"),
         };
 
-        let block_top = panel_block()
+        let block_top = input_panel_block()
             .title(panel_title(top_label))
-            .title(title.centered())
-            .title_bottom(meter.centered());
+            .title(title.centered());
         let inner_top = block_top.inner(top);
         let text = self.input.text();
         let morse = self.input.morse();
@@ -113,6 +117,8 @@ impl Widget for &App {
                 .block(block_top)
                 .render(top, buf);
         }
+
+        Paragraph::new(meter.centered()).render(meter_area, buf);
 
         let instructions = match self.active_notification() {
             Some(NotificationKind::MorseUnsupported) => Line::from(
@@ -220,9 +226,7 @@ fn meter(app: &App) -> Line<'static> {
     let left_label = if pressing { "" } else { label };
     let right_label = if pressing { label } else { "" };
     Line::from(vec![
-        "─".into(),
-        "─"
-            .repeat(8 - left_label.len() + usize::from(!left_label.is_empty()))
+        " ".repeat(8 - left_label.len() + usize::from(!left_label.is_empty()))
             .into(),
         left_label.yellow().bold(),
         if left_label.is_empty() { " " } else { "" }.into(),
@@ -231,10 +235,8 @@ fn meter(app: &App) -> Line<'static> {
         right,
         if right_label.is_empty() { " " } else { "" }.into(),
         right_label.yellow().bold(),
-        "─"
-            .repeat(8 - right_label.len() + usize::from(!right_label.is_empty()))
+        " ".repeat(8 - right_label.len() + usize::from(!right_label.is_empty()))
             .into(),
-        "─".into(),
     ])
 }
 
@@ -381,10 +383,10 @@ mod tests {
 
         #[test]
         fn output_panel_receives_extra_height() {
-            let [top, bottom] = panel_areas(Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT));
-            assert_eq!((top.height, bottom.height), (5, 5));
-            let [top, bottom] = panel_areas(Rect::new(0, 0, MIN_WIDTH, 40));
-            assert_eq!((top.height, bottom.height), (7, 33));
+            let [top, meter, bottom] = panel_areas(Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT));
+            assert_eq!((top.height, meter.height, bottom.height), (5, 1, 5));
+            let [top, meter, bottom] = panel_areas(Rect::new(0, 0, MIN_WIDTH, 40));
+            assert_eq!((top.height, meter.height, bottom.height), (7, 1, 32));
         }
 
         #[test]
@@ -417,12 +419,23 @@ mod tests {
             let mut app = app();
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rows[0].contains("─┐MORSE┌─"));
-            assert!(rows[5].contains("─┐TEXT┌─"));
+            assert!(rows[6].contains("─┐TEXT┌─"));
 
             app.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rows[0].contains("─┐TEXT┌─"));
-            assert!(rows[5].contains("─┐MORSE┌─"));
+            assert!(rows[6].contains("─┐MORSE┌─"));
+        }
+
+        #[test]
+        fn meter_renders_between_the_panel_borders() {
+            let rows = render_rows(&app(), MIN_WIDTH, MIN_HEIGHT);
+            assert!(rows[4].starts_with('╰'));
+            assert!(rows[4].ends_with('╯'));
+            assert!(!rows[4].contains('░'));
+            assert!(rows[5].contains("░░░░░░░░│░░░░░░░░"));
+            assert!(!rows[5].contains('─'));
+            assert!(rows[6].starts_with('╭'));
         }
 
         #[test]
@@ -439,19 +452,19 @@ mod tests {
                     let mut buffer = Buffer::empty(area);
                     app.render(area, &mut buffer);
 
-                    assert!(buffer[(0, 5)].modifier.contains(Modifier::DIM));
-                    assert!(buffer[(109, 9)].modifier.contains(Modifier::DIM));
+                    assert!(buffer[(0, 6)].modifier.contains(Modifier::DIM));
+                    assert!(buffer[(109, 10)].modifier.contains(Modifier::DIM));
                     let label_len = match app.input.mode() {
                         Mode::MorseToText => 4,
                         Mode::TextToMorse => 5,
                     };
                     for x in [1, 2, 3 + label_len, 4 + label_len] {
-                        assert!(buffer[(x, 5)].modifier.contains(Modifier::DIM));
+                        assert!(buffer[(x, 6)].modifier.contains(Modifier::DIM));
                     }
                     for x in 3..3 + label_len {
-                        assert!(!buffer[(x, 5)].modifier.contains(Modifier::DIM));
+                        assert!(!buffer[(x, 6)].modifier.contains(Modifier::DIM));
                     }
-                    let footer: Vec<_> = (0..110).map(|x| &buffer[(x, 9)]).collect();
+                    let footer: Vec<_> = (0..110).map(|x| &buffer[(x, 10)]).collect();
                     let first = footer.iter().position(|cell| cell.symbol() == " ").unwrap();
                     let last = footer
                         .iter()
@@ -470,10 +483,7 @@ mod tests {
 
         #[test]
         fn idle_keying_shows_empty_meter() {
-            assert!(
-                render_text(MIN_WIDTH, MIN_HEIGHT)
-                    .contains("───────── ░░░░░░░░│░░░░░░░░ ─────────")
-            );
+            assert!(render_text(MIN_WIDTH, MIN_HEIGHT).contains("░░░░░░░░│░░░░░░░░"));
         }
 
         #[test]
@@ -486,7 +496,7 @@ mod tests {
                 letter_ended: false,
             });
             let within_letter = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(within_letter.contains("───────── ░░░░░░░█│░░░░░░░░"));
+            assert!(within_letter.contains("░░░░░░░█│░░░░░░░░"));
             assert!(!within_letter.contains("LETTER"));
             assert!(!within_letter.contains("WORD"));
 
@@ -517,7 +527,7 @@ mod tests {
             });
             let rendered = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rendered.contains("░░░░░░░░│████░░░░ DIT"));
-            assert!(rendered.contains("───────── ░░░░░░░░"));
+            assert!(rendered.contains("░░░░░░░░│"));
         }
 
         #[test]
@@ -578,7 +588,7 @@ mod tests {
             let area = Rect::new(0, 0, 110, MIN_HEIGHT);
             let mut buffer = Buffer::empty(area);
             app.render(area, &mut buffer);
-            let row = &buffer.content()[9 * 110..10 * 110];
+            let row = &buffer.content()[10 * 110..11 * 110];
             let text: String = row.iter().map(|cell| cell.symbol()).collect();
             assert!(text.contains("Morse input requires Kitty keyboard protocol support"));
             assert!(!text.contains("Copied to clipboard"));
@@ -666,9 +676,9 @@ mod tests {
             );
 
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(rows[2].contains(&format!("-..{CURSOR}")));
-            assert!(rows[7].contains("END"));
-            assert!(!rows[7].contains('A'));
+            assert!(rows[3].contains(&format!("-..{CURSOR}")));
+            assert!(rows[8].contains("END"));
+            assert!(!rows[8].contains('A'));
         }
 
         #[test]
@@ -687,7 +697,7 @@ mod tests {
             app.handle_key_event(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rows[2].contains('.'));
-            assert!(rows[7].contains('A'));
+            assert!(rows[8].contains('A'));
             assert!(!rows.iter().any(|row| row.contains("END")));
         }
 
@@ -705,9 +715,9 @@ mod tests {
                 .unwrap();
             let hidden = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
 
-            assert!(visible[2].contains(CURSOR));
-            assert!(!hidden[2].contains('.'));
-            assert!(!hidden[2].contains(CURSOR));
+            assert!(visible[3].contains(CURSOR));
+            assert!(!hidden[3].contains('.'));
+            assert!(!hidden[3].contains(CURSOR));
         }
     }
 }

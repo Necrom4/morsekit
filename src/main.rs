@@ -192,7 +192,7 @@ impl Timing {
 }
 
 const MIN_WIDTH: u16 = 77;
-const MIN_HEIGHT: u16 = 10;
+const MIN_HEIGHT: u16 = 11;
 
 fn is_too_small(width: u16, height: u16) -> bool {
     width < MIN_WIDTH || height < MIN_HEIGHT
@@ -249,7 +249,7 @@ impl App {
             deleted_at: None,
             word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
-            text_width: ui::panel_block()
+            text_width: ui::input_panel_block()
                 .inner(Rect::new(0, 0, MIN_WIDTH, MIN_HEIGHT))
                 .width,
             text_viewport: 0,
@@ -274,8 +274,8 @@ impl App {
     }
 
     fn update_text_viewport(&mut self, width: u16, height: u16) {
-        let [top, _] = ui::panel_areas(Rect::new(0, 0, width, height));
-        let inner = ui::panel_block().inner(top);
+        let [top, _, _] = ui::panel_areas(Rect::new(0, 0, width, height));
+        let inner = ui::input_panel_block().inner(top);
         self.text_width = inner.width.max(1);
         let visible_height = usize::from(inner.height);
         if let InputState::Typing(input) = &self.input {
@@ -954,9 +954,10 @@ mod tests {
             let mut app = app();
             app.handle_paste("first\nsecond\nthird");
             app.update_text_viewport(MIN_WIDTH, MIN_HEIGHT);
-            assert_eq!(app.text_viewport, 2);
+            assert_eq!(app.text_viewport, 1);
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
-            assert!(rows[2].contains("third"));
+            assert!(rows[2].contains("second"));
+            assert!(rows[3].contains("third"));
 
             press(&mut app, KeyCode::Up, KeyModifiers::NONE);
             press(&mut app, KeyCode::Up, KeyModifiers::NONE);
@@ -1016,16 +1017,16 @@ mod tests {
             let rows = render_rows(&app, 110, MIN_HEIGHT);
             assert!(rows[0].contains("TEXT"));
             assert!(rows[2].contains(&format!("SOS{CURSOR}")));
-            assert!(rows[5].contains("MORSE"));
-            assert!(rows[7].contains("... --- ..."));
-            assert!(rows[9].contains(
+            assert!(rows[6].contains("MORSE"));
+            assert!(rows[8].contains("... --- ..."));
+            assert!(rows[10].contains(
                 "Type text | Ctrl-P to play | Tab to switch mode | Ctrl-Y to copy | Esc to quit"
             ));
 
             press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             let playing_rows = render_rows(&app, 110, MIN_HEIGHT);
-            assert!(playing_rows[4].contains("DIT"));
-            assert!(playing_rows[9].contains("Ctrl-P to stop | Tab to switch mode | Esc to quit"));
+            assert!(playing_rows[5].contains("DIT"));
+            assert!(playing_rows[10].contains("Ctrl-P to stop | Tab to switch mode | Esc to quit"));
         }
     }
 
