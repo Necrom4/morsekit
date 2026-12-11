@@ -699,12 +699,12 @@ impl Widget for &App {
         ]);
 
         let (top_label, bottom_label) = match mode {
-            Mode::MorseToText => (" MORSE ", " TEXT "),
-            Mode::TextToMorse => (" TEXT ", " MORSE "),
+            Mode::MorseToText => ("MORSE", "TEXT"),
+            Mode::TextToMorse => ("TEXT", "MORSE"),
         };
 
         let block_top = Block::bordered()
-            .title(Line::from(top_label.bold()).left_aligned())
+            .title(Line::from(vec!["─┐".into(), top_label.bold(), "┌─".into()]).left_aligned())
             .title(title.centered())
             .title_bottom(meter.centered())
             .border_set(border::ROUNDED)
@@ -765,7 +765,7 @@ impl Widget for &App {
             key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
         };
         let block_bottom = Block::bordered()
-            .title(Line::from(bottom_label.bold()).left_aligned())
+            .title(Line::from(vec!["─┐".into(), bottom_label.bold(), "┌─".into()]).left_aligned())
             .title_bottom(instructions.centered())
             .border_set(border::ROUNDED)
             .padding(Padding::uniform(PANEL_PADDING));
@@ -1136,6 +1136,19 @@ mod tests {
                 "Space to sign | Backspace to delete a word | Tab to switch mode | Ctrl-Y to copy | Esc to quit"
             ));
             assert!(!text.contains("too small"));
+        }
+
+        #[test]
+        fn panel_titles_keep_their_decorations_when_modes_change() {
+            let mut app = app();
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rows[0].contains("─┐MORSE┌─"));
+            assert!(rows[5].contains("─┐TEXT┌─"));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+            let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
+            assert!(rows[0].contains("─┐TEXT┌─"));
+            assert!(rows[5].contains("─┐MORSE┌─"));
         }
 
         #[test]
