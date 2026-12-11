@@ -142,22 +142,21 @@ impl MorseInput {
 
     pub(crate) fn paste(&mut self, pasted: &str) -> bool {
         let pasted = pasted.replace("\r\n", "\n").replace('\r', "\n");
-        if !pasted.contains('\n') && normalize_morse_tokens(&pasted).is_empty() {
+        let mut lines = pasted.split('\n').map(normalize_morse_tokens).peekable();
+        if !pasted.contains('\n') && lines.peek().is_none_or(Vec::is_empty) {
             return false;
         }
         self.commit_pending();
         self.keying = Keying::Idle;
 
-        for (index, line) in pasted.split('\n').enumerate() {
+        for (index, tokens) in lines.enumerate() {
             if index > 0 {
                 self.morse.truncate(self.morse.trim_end_matches(' ').len());
                 self.morse.push('\n');
                 self.pending_start = self.morse.len();
-            }
-            let tokens = normalize_morse_tokens(line);
-            if !tokens.is_empty()
+            } else if !tokens.is_empty()
                 && !self.morse.is_empty()
-                && !self.displayed_text().ends_with(char::is_whitespace)
+                && !self.morse.trim_end_matches(' ').ends_with(['/', '\n'])
             {
                 self.append_token("/");
             }
@@ -498,6 +497,19 @@ mod tests {
         morse.delete_word();
         assert_eq!(input.text(), "ONE\n");
         assert_eq!(input.morse(), "--- -. .\n");
+    }
+
+    #[test]
+    fn pasting_morse_reuses_existing_word_and_line_breaks() {
+        for (existing, expected) in [(". / ", ". / - "), (".\n", ".\n- ")] {
+            let InputState::Keying(mut input) =
+                InputState::morse_fixture(existing, "", super::Keying::Idle)
+            else {
+                unreachable!();
+            };
+            assert!(input.paste("-"));
+            assert_eq!(input.morse, expected);
+        }
     }
 
     #[test]
