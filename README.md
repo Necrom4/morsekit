@@ -2,7 +2,7 @@
 
 A terminal CLI kit for morse code.
 
-<img width="864" height="542" alt="Screenshot 2026-12-05 at 13 19 13_cropped" src="https://github.com/user-attachments/assets/c9df7eba-3fe2-46cd-9674-07612f7f4b6c" />
+<img width="922" height="604" alt="morsekit" src="https://github.com/user-attachments/assets/832a4ef1-5af7-448f-95c4-d516a49c7ec8" />
 
 ## Features
 
