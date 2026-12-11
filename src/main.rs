@@ -777,8 +777,7 @@ impl Widget for &App {
                     " to quit ".into(),
                 ]),
                 Mode::TextToMorse if self.playback.is_some() => Line::from(vec![
-                    " Playing... | ".cyan().bold(),
-                    "Ctrl-P".yellow().bold(),
+                    " Ctrl-P".yellow().bold(),
                     " to stop | ".into(),
                     "Esc".red().bold(),
                     " to quit ".into(),
@@ -1646,7 +1645,7 @@ mod tests {
             press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
             let playing_rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(playing_rows[4].contains("DIT"));
-            assert!(playing_rows[9].contains("Playing... | Ctrl-P to stop | Esc to quit"));
+            assert!(playing_rows[9].contains(" Ctrl-P to stop | Esc to quit"));
         }
     }
 
