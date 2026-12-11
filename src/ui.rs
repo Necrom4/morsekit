@@ -49,99 +49,7 @@ impl Widget for &App {
 
         let title = Line::from(vec![" ".into(), " morsekit ".bold().on_red(), " ".into()]);
         let mode = self.input.mode();
-        let keying = self.input.keying();
-        let (fraction, label, pressing, waiting) = match mode {
-            Mode::MorseToText => {
-                let word_gap_visible = self
-                    .word_gap_at
-                    .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
-                let (fraction, label) = match keying {
-                    Keying::Idle if word_gap_visible => (1.0, " WORD "),
-                    Keying::Idle => (0.0, ""),
-                    Keying::Down { since } => {
-                        let fraction = progress(since.elapsed(), self.timing.dah_threshold);
-                        (fraction, if fraction >= 1.0 { " DAH " } else { " DIT " })
-                    }
-                    Keying::Waiting {
-                        since,
-                        letter_ended: false,
-                    } => (
-                        progress(since.elapsed(), self.timing.word_gap_threshold),
-                        "",
-                    ),
-                    Keying::Waiting {
-                        since,
-                        letter_ended: true,
-                    } => (
-                        progress(since.elapsed(), self.timing.word_gap_threshold),
-                        " LETTER ",
-                    ),
-                };
-                let pressing = matches!(keying, Keying::Down { .. });
-                let waiting = matches!(keying, Keying::Waiting { .. })
-                    || matches!(keying, Keying::Idle) && word_gap_visible;
-                (fraction, label, pressing, waiting)
-            }
-            Mode::TextToMorse => match &self.playback {
-                Some(playback) => {
-                    let step = playback.current_step();
-                    let fraction = progress(
-                        playback.step_started_at.elapsed(),
-                        step.duration(self.timing.dit),
-                    );
-                    (fraction, step.label(), step.is_tone(), !step.is_tone())
-                }
-                None => (0.0, "", false, false),
-            },
-        };
-        let filled = (fraction * 8.0) as usize;
-        let left = if waiting {
-            format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled))
-        } else {
-            "░".repeat(8)
-        };
-        let right = if pressing {
-            format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled))
-        } else {
-            "░".repeat(8)
-        };
-        let idle_for_deletion = match mode {
-            Mode::MorseToText => matches!(keying, Keying::Idle),
-            Mode::TextToMorse => self.playback.is_none(),
-        };
-        let deletion_elapsed = self
-            .deleted_at
-            .filter(|_| idle_for_deletion)
-            .map(|at| at.elapsed())
-            .filter(|elapsed| *elapsed < Duration::from_millis(250));
-        let (left, right) = if let Some(elapsed) = deletion_elapsed {
-            let filled = (progress(elapsed, Duration::from_millis(50)) * 8.0) as usize;
-            (
-                format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled)).red(),
-                format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled)).red(),
-            )
-        } else {
-            (left.cyan().dim(), right.cyan())
-        };
-        let left_label = if pressing { "" } else { label };
-        let right_label = if pressing { label } else { "" };
-        let meter = Line::from(vec![
-            "─".into(),
-            "─"
-                .repeat(8 - left_label.len() + usize::from(!left_label.is_empty()))
-                .into(),
-            left_label.yellow().bold(),
-            if left_label.is_empty() { " " } else { "" }.into(),
-            left,
-            "│".into(),
-            right,
-            if right_label.is_empty() { " " } else { "" }.into(),
-            right_label.yellow().bold(),
-            "─"
-                .repeat(8 - right_label.len() + usize::from(!right_label.is_empty()))
-                .into(),
-            "─".into(),
-        ]);
+        let meter = meter(self);
 
         let (top_label, bottom_label) = match mode {
             Mode::MorseToText => ("MORSE", "TEXT"),
@@ -149,7 +57,7 @@ impl Widget for &App {
         };
 
         let block_top = panel_block()
-            .title(Line::from(vec!["─┐".into(), top_label.bold(), "┌─".into()]).left_aligned())
+            .title(panel_title(top_label))
             .title(title.centered())
             .title_bottom(meter.centered());
         let inner_top = block_top.inner(top);
@@ -208,7 +116,7 @@ impl Widget for &App {
             key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
         };
         let block_bottom = panel_block()
-            .title(Line::from(vec!["─┐".into(), bottom_label.bold(), "┌─".into()]).left_aligned())
+            .title(panel_title(bottom_label))
             .title_bottom(instructions.centered());
         let inner_bottom = block_bottom.inner(bottom);
         let bottom_lines = Paragraph::new(bottom_content)
@@ -221,6 +129,104 @@ impl Widget for &App {
             .block(block_bottom)
             .render(bottom, buf);
     }
+}
+
+fn panel_title(label: &'static str) -> Line<'static> {
+    Line::from(vec!["─┐".into(), label.bold(), "┌─".into()]).left_aligned()
+}
+
+fn meter(app: &App) -> Line<'static> {
+    let mode = app.input.mode();
+    let keying = app.input.keying();
+    let (fraction, label, pressing, waiting) = match mode {
+        Mode::MorseToText => {
+            let word_gap_visible = app
+                .word_gap_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+            let (fraction, label) = match keying {
+                Keying::Idle if word_gap_visible => (1.0, " WORD "),
+                Keying::Idle => (0.0, ""),
+                Keying::Down { since } => {
+                    let fraction = progress(since.elapsed(), app.timing.dah_threshold);
+                    (fraction, if fraction >= 1.0 { " DAH " } else { " DIT " })
+                }
+                Keying::Waiting {
+                    since,
+                    letter_ended: false,
+                } => (progress(since.elapsed(), app.timing.word_gap_threshold), ""),
+                Keying::Waiting {
+                    since,
+                    letter_ended: true,
+                } => (
+                    progress(since.elapsed(), app.timing.word_gap_threshold),
+                    " LETTER ",
+                ),
+            };
+            let pressing = matches!(keying, Keying::Down { .. });
+            let waiting = matches!(keying, Keying::Waiting { .. })
+                || matches!(keying, Keying::Idle) && word_gap_visible;
+            (fraction, label, pressing, waiting)
+        }
+        Mode::TextToMorse => match &app.playback {
+            Some(playback) => {
+                let step = playback.current_step();
+                let fraction = progress(
+                    playback.step_started_at.elapsed(),
+                    step.duration(app.timing.dit),
+                );
+                (fraction, step.label(), step.is_tone(), !step.is_tone())
+            }
+            None => (0.0, "", false, false),
+        },
+    };
+    let filled = (fraction * 8.0) as usize;
+    let left = if waiting {
+        format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled))
+    } else {
+        "░".repeat(8)
+    };
+    let right = if pressing {
+        format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled))
+    } else {
+        "░".repeat(8)
+    };
+    let idle_for_deletion = match mode {
+        Mode::MorseToText => matches!(keying, Keying::Idle),
+        Mode::TextToMorse => app.playback.is_none(),
+    };
+    let deletion_elapsed = app
+        .deleted_at
+        .filter(|_| idle_for_deletion)
+        .map(|at| at.elapsed())
+        .filter(|elapsed| *elapsed < Duration::from_millis(250));
+    let (left, right) = if let Some(elapsed) = deletion_elapsed {
+        let filled = (progress(elapsed, Duration::from_millis(50)) * 8.0) as usize;
+        (
+            format!("{}{}", "░".repeat(8 - filled), "█".repeat(filled)).red(),
+            format!("{}{}", "█".repeat(filled), "░".repeat(8 - filled)).red(),
+        )
+    } else {
+        (left.cyan().dim(), right.cyan())
+    };
+    let left_label = if pressing { "" } else { label };
+    let right_label = if pressing { label } else { "" };
+    Line::from(vec![
+        "─".into(),
+        "─"
+            .repeat(8 - left_label.len() + usize::from(!left_label.is_empty()))
+            .into(),
+        left_label.yellow().bold(),
+        if left_label.is_empty() { " " } else { "" }.into(),
+        left,
+        "│".into(),
+        right,
+        if right_label.is_empty() { " " } else { "" }.into(),
+        right_label.yellow().bold(),
+        "─"
+            .repeat(8 - right_label.len() + usize::from(!right_label.is_empty()))
+            .into(),
+        "─".into(),
+    ])
 }
 
 fn push_hint(spans: &mut Vec<Span<'static>>, key: Span<'static>, description: &'static str) {
