@@ -65,9 +65,9 @@ struct Args {
     /// Silence threshold, in dits, that creates a word gap
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=u64::MAX / MAX_DIT_MILLIS))]
     word_gap_threshold: u64,
-    /// Initial TUI translation mode
-    #[arg(long, value_enum, default_value_t = Mode::MorseToText)]
-    mode: Mode,
+    /// Initial TUI mode (defaults to Morse if supported, otherwise text)
+    #[arg(long, value_enum)]
+    mode: Option<Mode>,
     /// Encode text to Morse code and exit
     #[arg(short, long, value_name = "TEXT", conflicts_with = "decode")]
     encode: Option<String>,
@@ -86,6 +86,15 @@ struct Args {
 }
 
 impl Args {
+    fn initial_mode(&self, supports_morse_keying: bool) -> Option<Mode> {
+        match (self.mode, supports_morse_keying) {
+            (Some(Mode::MorseToText), false) => None,
+            (Some(mode), _) => Some(mode),
+            (None, true) => Some(Mode::MorseToText),
+            (None, false) => Some(Mode::TextToMorse),
+        }
+    }
+
     fn validate(&self) -> Result<(), clap::Error> {
         if self.word_gap_threshold < self.letter_gap_threshold {
             return Err(Args::command().error(
@@ -534,7 +543,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let keyboard_enhanced = supports_keyboard_enhancement()?;
-    if !keyboard_enhanced && args.mode == Mode::MorseToText {
+    let Some(mode) = args.initial_mode(keyboard_enhanced) else {
         eprintln!("error: this terminal does not support the Kitty keyboard protocol");
         eprintln!("  your terminal won't pick up `KeyEventKind::Release`");
         eprintln!(
@@ -542,7 +551,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         eprintln!("  help: or run with `--mode text` / `--encode` for text-to-Morse translation");
         std::process::exit(1);
-    }
+    };
     let timing = Timing::from_args(&args);
 
     let audio_device = if args.mute {
@@ -566,7 +575,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         };
         App::new(
-            args.mode,
+            mode,
             keyboard_enhanced,
             timing,
             audio_device,
@@ -1285,16 +1294,45 @@ mod tests {
         }
 
         #[test]
+        fn initial_mode_respects_terminal_support_and_explicit_selection() {
+            use super::super::Mode;
+
+            for (args, supported, expected) in [
+                (vec!["morsekit"], true, Some(Mode::MorseToText)),
+                (vec!["morsekit"], false, Some(Mode::TextToMorse)),
+                (
+                    vec!["morsekit", "--mode", "morse"],
+                    true,
+                    Some(Mode::MorseToText),
+                ),
+                (vec!["morsekit", "--mode", "morse"], false, None),
+                (
+                    vec!["morsekit", "--mode", "text"],
+                    true,
+                    Some(Mode::TextToMorse),
+                ),
+                (
+                    vec!["morsekit", "--mode", "text"],
+                    false,
+                    Some(Mode::TextToMorse),
+                ),
+            ] {
+                let args = Args::try_parse_from(args).unwrap();
+                assert_eq!(args.initial_mode(supported), expected);
+            }
+        }
+
+        #[test]
         fn parses_mode_encode_and_decode_flags() {
             use super::super::Mode;
 
             let args = Args::try_parse_from(["morsekit", "--mode", "text"])
                 .expect("--mode text should parse");
-            assert_eq!(args.mode, Mode::TextToMorse);
+            assert_eq!(args.mode, Some(Mode::TextToMorse));
 
             let args = Args::try_parse_from(["morsekit", "--mode", "text-to-morse"])
                 .expect("--mode text-to-morse alias should parse");
-            assert_eq!(args.mode, Mode::TextToMorse);
+            assert_eq!(args.mode, Some(Mode::TextToMorse));
 
             let args = Args::try_parse_from(["morsekit", "-e", "hello"]).expect("-e should parse");
             assert_eq!(args.encode.as_deref(), Some("hello"));

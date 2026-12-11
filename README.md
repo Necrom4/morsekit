@@ -7,7 +7,7 @@ A terminal Morse code keyer with live translation.
 ## Features
 
 - Live morse keying with audio feedback.
-- Live Morse -> Text and Text -> Morse translation (switch anytime with `Tab`, or launch with `--mode text`).
+- Live Morse -> Text and Text -> Morse translation (switch with `Tab` on supported terminals, or launch with `--mode text`).
 - Paste Morse code or plain text directly into the active input panel.
 - Play back translated Morse code audio (`Enter` / `Ctrl-P`).
 - CLI one-shot translation (`--encode` / `--decode`).
@@ -15,7 +15,7 @@ A terminal Morse code keyer with live translation.
 
 ## Requirements
 
-- Terminal support for key press and release events (nvim/tmux inside a supported terminal will not work).
+- Terminal support for key press and release events is required for Morse input (nvim/tmux inside a supported terminal will not work).
 - Rust 1.95 or newer when installing with Cargo or building from source.
 - ALSA development headers for sound on Linux (e.g. `libasound2-dev` on Debian and Ubuntu).
 
