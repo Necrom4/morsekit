@@ -31,7 +31,7 @@ use translation::{decode_morse, encode_text};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-const COPIED_MESSAGE_DURATION: Duration = Duration::from_secs(2);
+const NOTIFICATION_DURATION: Duration = Duration::from_secs(2);
 const CURSOR: &str = "█";
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
@@ -198,6 +198,17 @@ fn is_too_small(width: u16, height: u16) -> bool {
     width < MIN_WIDTH || height < MIN_HEIGHT
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotificationKind {
+    Copied,
+    MorseUnsupported,
+}
+
+struct Notification {
+    kind: NotificationKind,
+    shown_at: Instant,
+}
+
 struct App {
     timing: Timing,
     input: InputState,
@@ -208,8 +219,7 @@ struct App {
     audio_device: Option<MixerDeviceSink>,
     pitch: f32,
     too_small: bool,
-    copied_at: Option<Instant>,
-    unsupported_mode_at: Option<Instant>,
+    notification: Option<Notification>,
     deleted_at: Option<Instant>,
     word_gap_at: Option<Instant>,
     cursor_blink_started_at: Instant,
@@ -235,8 +245,7 @@ impl App {
             audio_device,
             pitch,
             too_small: false,
-            copied_at: None,
-            unsupported_mode_at: None,
+            notification: None,
             deleted_at: None,
             word_gap_at: None,
             cursor_blink_started_at: Instant::now(),
@@ -353,8 +362,7 @@ impl App {
 
     fn toggle_mode(&mut self) {
         if !self.supports_morse_keying && self.input.mode() == Mode::TextToMorse {
-            self.copied_at = None;
-            self.unsupported_mode_at = Some(Instant::now());
+            self.notify(NotificationKind::MorseUnsupported);
             return;
         }
         if !self.supports_morse_keying || matches!(self.input.keying(), Keying::Down { .. }) {
@@ -516,19 +524,22 @@ impl App {
         if !output.is_empty()
             && execute!(io::stdout(), CopyToClipboard::to_clipboard_from(&output)).is_ok()
         {
-            self.copied_at = Some(Instant::now());
-            self.unsupported_mode_at = None;
+            self.notify(NotificationKind::Copied);
         }
     }
 
-    fn recently_copied(&self) -> bool {
-        self.copied_at
-            .is_some_and(|copied_at| copied_at.elapsed() < COPIED_MESSAGE_DURATION)
+    fn notify(&mut self, kind: NotificationKind) {
+        self.notification = Some(Notification {
+            kind,
+            shown_at: Instant::now(),
+        });
     }
 
-    fn recently_rejected_mode_switch(&self) -> bool {
-        self.unsupported_mode_at
-            .is_some_and(|at| at.elapsed() < COPIED_MESSAGE_DURATION)
+    fn active_notification(&self) -> Option<NotificationKind> {
+        self.notification
+            .as_ref()
+            .filter(|notification| notification.shown_at.elapsed() < NOTIFICATION_DURATION)
+            .map(|notification| notification.kind)
     }
 
     fn restart_cursor_blink(&mut self) {

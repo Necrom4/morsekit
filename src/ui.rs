@@ -1,5 +1,6 @@
 use crate::{
-    App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, Mode, TextLayout, is_too_small,
+    App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, Mode, NotificationKind, TextLayout,
+    is_too_small,
 };
 use ratatui::{
     buffer::Buffer,
@@ -113,16 +114,14 @@ impl Widget for &App {
                 .render(top, buf);
         }
 
-        let instructions = if self.recently_rejected_mode_switch() {
-            Line::from(
+        let instructions = match self.active_notification() {
+            Some(NotificationKind::MorseUnsupported) => Line::from(
                 " Morse input requires Kitty keyboard protocol support "
                     .red()
                     .bold(),
-            )
-        } else if self.recently_copied() {
-            Line::from(" Copied to clipboard ".green().bold())
-        } else {
-            key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
+            ),
+            Some(NotificationKind::Copied) => Line::from(" Copied to clipboard ".green().bold()),
+            None => key_hints(mode, self.playback.is_some(), self.supports_morse_keying),
         };
         let block_bottom = panel_block()
             .border_style(Style::default().dim())
@@ -329,8 +328,8 @@ mod tests {
     mod layout {
         use super::super::{panel_areas, progress};
         use crate::{
-            App, Args, COPIED_MESSAGE_DURATION, CURSOR, CURSOR_BLINK_INTERVAL, InputState, Keying,
-            MIN_HEIGHT, MIN_WIDTH, Mode, Timing, is_too_small,
+            App, Args, CURSOR, CURSOR_BLINK_INTERVAL, InputState, Keying, MIN_HEIGHT, MIN_WIDTH,
+            Mode, NOTIFICATION_DURATION, Notification, NotificationKind, Timing, is_too_small,
         };
         use clap::Parser;
         use ratatui::{
@@ -432,7 +431,10 @@ mod tests {
             app.handle_paste("...");
             for copied in [false, true] {
                 for _ in 0..2 {
-                    app.copied_at = copied.then(Instant::now);
+                    app.notification = copied.then(|| Notification {
+                        kind: NotificationKind::Copied,
+                        shown_at: Instant::now(),
+                    });
                     let area = Rect::new(0, 0, 110, MIN_HEIGHT);
                     let mut buffer = Buffer::empty(area);
                     app.render(area, &mut buffer);
@@ -549,7 +551,7 @@ mod tests {
         #[test]
         fn footer_confirms_a_recent_copy() {
             let mut app = app();
-            app.copied_at = Some(Instant::now());
+            app.notify(NotificationKind::Copied);
 
             let text = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
 
@@ -567,7 +569,7 @@ mod tests {
             app.handle_paste("hello");
             app.handle_key_event(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
             assert!(app.playback.is_some());
-            app.copied_at = Some(Instant::now());
+            app.notify(NotificationKind::Copied);
             app.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
 
             assert_eq!(app.input.mode(), Mode::TextToMorse);
@@ -583,17 +585,23 @@ mod tests {
             let warning = row.iter().find(|cell| cell.symbol() == "M").unwrap();
             assert_eq!(warning.fg, Color::Red);
 
-            app.unsupported_mode_at = Instant::now().checked_sub(COPIED_MESSAGE_DURATION);
+            app.notify(NotificationKind::Copied);
+            assert!(render_app(&app, 110, MIN_HEIGHT).contains("Copied to clipboard"));
+            app.notify(NotificationKind::MorseUnsupported);
+            app.notification.as_mut().unwrap().shown_at = Instant::now() - NOTIFICATION_DURATION;
             app.playback = None;
             let text = render_app(&app, 110, MIN_HEIGHT);
-            assert!(!text.contains("Morse input requires terminal key release support"));
+            assert!(!text.contains("Morse input requires Kitty keyboard protocol support"));
             assert!(text.contains("Ctrl-Y to copy"));
         }
 
         #[test]
         fn footer_shows_hints_again_after_the_copy_message() {
             let mut app = app();
-            app.copied_at = Instant::now().checked_sub(COPIED_MESSAGE_DURATION);
+            app.notification = Some(Notification {
+                kind: NotificationKind::Copied,
+                shown_at: Instant::now() - NOTIFICATION_DURATION,
+            });
 
             let text = render_app(&app, MIN_WIDTH, MIN_HEIGHT);
 
