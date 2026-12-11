@@ -4,7 +4,7 @@ use crate::{
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Stylize},
+    style::{Modifier, Style, Stylize},
     symbols::border,
     text::{Line, Span, Text},
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
@@ -116,8 +116,9 @@ impl Widget for &App {
             key_hints(mode, self.playback.is_some(), self.supports_morse_keying)
         };
         let block_bottom = panel_block()
+            .border_style(Style::default().dim())
             .title(panel_title(bottom_label))
-            .title_bottom(instructions.centered());
+            .title_bottom(instructions.centered().not_dim());
         let inner_bottom = block_bottom.inner(bottom);
         let bottom_lines = Paragraph::new(bottom_content)
             .wrap(Wrap { trim: true })
@@ -132,7 +133,7 @@ impl Widget for &App {
 }
 
 fn panel_title(label: &'static str) -> Line<'static> {
-    Line::from(vec!["─┐".into(), label.bold(), "┌─".into()]).left_aligned()
+    Line::from(vec!["─┐".into(), label.bold().not_dim(), "┌─".into()]).left_aligned()
 }
 
 fn meter(app: &App) -> Line<'static> {
@@ -327,6 +328,7 @@ mod tests {
             buffer::Buffer,
             crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
             layout::Rect,
+            style::Modifier,
             widgets::Widget,
         };
         use std::time::{Duration, Instant};
@@ -405,6 +407,46 @@ mod tests {
             let rows = render_rows(&app, MIN_WIDTH, MIN_HEIGHT);
             assert!(rows[0].contains("─┐TEXT┌─"));
             assert!(rows[5].contains("─┐MORSE┌─"));
+        }
+
+        #[test]
+        fn bottom_border_is_dim_but_titles_and_hints_are_not() {
+            let mut app = app();
+            app.handle_paste("...");
+            for copied in [false, true] {
+                for _ in 0..2 {
+                    app.copied_at = copied.then(Instant::now);
+                    let area = Rect::new(0, 0, 110, MIN_HEIGHT);
+                    let mut buffer = Buffer::empty(area);
+                    app.render(area, &mut buffer);
+
+                    assert!(buffer[(0, 5)].modifier.contains(Modifier::DIM));
+                    assert!(buffer[(109, 9)].modifier.contains(Modifier::DIM));
+                    let label_len = match app.input.mode() {
+                        Mode::MorseToText => 4,
+                        Mode::TextToMorse => 5,
+                    };
+                    for x in [1, 2, 3 + label_len, 4 + label_len] {
+                        assert!(buffer[(x, 5)].modifier.contains(Modifier::DIM));
+                    }
+                    for x in 3..3 + label_len {
+                        assert!(!buffer[(x, 5)].modifier.contains(Modifier::DIM));
+                    }
+                    let footer: Vec<_> = (0..110).map(|x| &buffer[(x, 9)]).collect();
+                    let first = footer.iter().position(|cell| cell.symbol() == " ").unwrap();
+                    let last = footer
+                        .iter()
+                        .rposition(|cell| cell.symbol() == " ")
+                        .unwrap();
+                    assert!(
+                        footer[first..=last]
+                            .iter()
+                            .all(|cell| !cell.modifier.contains(Modifier::DIM))
+                    );
+
+                    app.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+                }
+            }
         }
 
         #[test]
