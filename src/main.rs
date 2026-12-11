@@ -1,10 +1,12 @@
 mod input;
+mod playback;
 mod text_layout;
 mod translation;
 mod ui;
 
 use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use input::{InputState, Keying, TextEdit};
+use playback::{Playback, playback_steps};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::{
@@ -175,58 +177,6 @@ fn is_too_small(width: u16, height: u16) -> bool {
     width < MIN_WIDTH || height < MIN_HEIGHT
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlaybackStep {
-    Dit,
-    Dah,
-    ElementGap,
-    LetterGap,
-    WordGap,
-}
-
-impl PlaybackStep {
-    fn duration(self, dit: Duration) -> Duration {
-        match self {
-            Self::Dit | Self::ElementGap => dit,
-            Self::Dah | Self::LetterGap => dit * 3,
-            Self::WordGap => dit * 7,
-        }
-    }
-
-    fn is_tone(self) -> bool {
-        matches!(self, Self::Dit | Self::Dah)
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Dit => " DIT ",
-            Self::Dah => " DAH ",
-            Self::ElementGap => "",
-            Self::LetterGap => " LETTER ",
-            Self::WordGap => " WORD ",
-        }
-    }
-}
-
-struct Playback {
-    steps: Vec<PlaybackStep>,
-    index: usize,
-    step_started_at: Instant,
-}
-
-impl Playback {
-    fn current_step(&self) -> PlaybackStep {
-        self.steps[self.index]
-    }
-
-    fn advance(&mut self) -> Option<PlaybackStep> {
-        let next = *self.steps.get(self.index + 1)?;
-        self.index += 1;
-        self.step_started_at = Instant::now();
-        Some(next)
-    }
-}
-
 struct App {
     timing: Timing,
     input: InputState,
@@ -370,11 +320,7 @@ impl App {
         if steps[0].is_tone() {
             self.start_tone();
         }
-        self.playback = Some(Playback {
-            steps,
-            index: 0,
-            step_started_at: Instant::now(),
-        });
+        self.playback = Some(Playback::new(steps));
     }
 
     fn stop_playback(&mut self) {
@@ -572,50 +518,6 @@ fn is_blink_on(elapsed: Duration) -> bool {
     (elapsed.as_millis() / CURSOR_BLINK_INTERVAL.as_millis()).is_multiple_of(2)
 }
 
-fn playback_steps(morse: &str) -> Vec<PlaybackStep> {
-    let mut steps = Vec::new();
-    let mut pending_word_gap = false;
-
-    let playback_morse = morse.replace('\n', " / ");
-    for token in playback_morse.split_whitespace() {
-        if token == "/" {
-            if !steps.is_empty() {
-                pending_word_gap = true;
-            }
-            continue;
-        }
-
-        let mut letter_steps = Vec::new();
-        for ch in token.chars() {
-            let step = match ch {
-                '.' => PlaybackStep::Dit,
-                '-' => PlaybackStep::Dah,
-                _ => continue,
-            };
-            if !letter_steps.is_empty() {
-                letter_steps.push(PlaybackStep::ElementGap);
-            }
-            letter_steps.push(step);
-        }
-
-        if letter_steps.is_empty() {
-            continue;
-        }
-
-        if !steps.is_empty() {
-            if pending_word_gap {
-                steps.push(PlaybackStep::WordGap);
-            } else {
-                steps.push(PlaybackStep::LetterGap);
-            }
-        }
-        pending_word_gap = false;
-        steps.extend(letter_steps);
-    }
-
-    steps
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     if let Err(error) = args.validate() {
@@ -784,8 +686,8 @@ mod tests {
 
     mod text_to_morse {
         use super::super::{
-            App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, Mode, PlaybackStep, Timing,
-            playback_steps,
+            App, CURSOR, InputState, Keying, MIN_HEIGHT, MIN_WIDTH, Mode, Timing,
+            playback::PlaybackStep,
         };
         use ratatui::{
             buffer::Buffer,
@@ -1034,32 +936,6 @@ mod tests {
             press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert!(app.playback.is_none());
             assert_eq!(app.input.text(), "ab\nc");
-        }
-
-        #[test]
-        fn playback_steps_follow_itu_timing_structure() {
-            assert_eq!(playback_steps(""), Vec::new());
-            assert_eq!(playback_steps(".\n-"), playback_steps(". / -"));
-            assert_eq!(
-                playback_steps(".- / -"),
-                vec![
-                    PlaybackStep::Dit,
-                    PlaybackStep::ElementGap,
-                    PlaybackStep::Dah,
-                    PlaybackStep::WordGap,
-                    PlaybackStep::Dah,
-                ]
-            );
-            assert_eq!(
-                playback_steps(".. -"),
-                vec![
-                    PlaybackStep::Dit,
-                    PlaybackStep::ElementGap,
-                    PlaybackStep::Dit,
-                    PlaybackStep::LetterGap,
-                    PlaybackStep::Dah,
-                ]
-            );
         }
 
         #[test]
