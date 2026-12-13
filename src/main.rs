@@ -563,7 +563,7 @@ fn is_blink_on(elapsed: Duration) -> bool {
     (elapsed.as_millis() / CURSOR_BLINK_INTERVAL.as_millis()).is_multiple_of(2)
 }
 
-/// Text piped into stdin, without the line break that `echo` adds.
+/// Text piped into stdin, without one final line ending.
 /// Returns `None` when stdin is a terminal, so nothing is piped in.
 fn read_piped_stdin() -> io::Result<Option<String>> {
     let stdin = io::stdin();
@@ -572,7 +572,13 @@ fn read_piped_stdin() -> io::Result<Option<String>> {
     }
     let mut text = String::new();
     stdin.lock().read_to_string(&mut text)?;
-    Ok(Some(text.trim_end_matches(['\r', '\n']).to_string()))
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+    Ok(Some(text))
 }
 
 /// After stdin has been read, point it at the real terminal. crossterm only reads

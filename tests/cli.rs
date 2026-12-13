@@ -31,6 +31,16 @@ fn decode_reads_morse_from_stdin_when_no_value_is_given() {
 }
 
 #[test]
+fn decode_preserves_extra_trailing_lines_from_stdin() {
+    for input in [". -\n\n", ". -\r\n\r\n"] {
+        let output = run_with_stdin(&["--decode"], input);
+
+        assert!(output.status.success(), "{input:?}: {output:?}");
+        assert_eq!(output.stdout, b"ET\n\n");
+    }
+}
+
+#[test]
 fn encode_reads_text_from_stdin_when_no_value_is_given() {
     let output = run_with_stdin(&["--encode"], "Hi\n");
 
