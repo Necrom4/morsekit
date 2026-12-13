@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/Necrom4/morsekit/compare/v0.1.1...v0.1.2) - 2026-12-13
+
+### Features
+
+- read piped input for --encode, --decode and the TUI ([#51](https://github.com/Necrom4/morsekit/pull/51))
+
 ## [0.1.1](https://github.com/Necrom4/morsekit/compare/v0.1.0...v0.1.1) - 2026-12-11
 
 ### Bug fixes
