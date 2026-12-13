@@ -563,8 +563,6 @@ fn is_blink_on(elapsed: Duration) -> bool {
     (elapsed.as_millis() / CURSOR_BLINK_INTERVAL.as_millis()).is_multiple_of(2)
 }
 
-/// Text piped into stdin, without one final line ending.
-/// Returns `None` when stdin is a terminal, so nothing is piped in.
 fn read_piped_stdin() -> io::Result<Option<String>> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
@@ -581,10 +579,7 @@ fn read_piped_stdin() -> io::Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// After stdin has been read, point it at the real terminal. crossterm only reads
-/// keys from stdin when it is a terminal. Otherwise it opens `/dev/tty`, and on
-/// macOS that device cannot be watched for key presses, so the TUI never starts.
-/// The terminal's real device name (for example `/dev/ttys004`) can be watched.
+// On macOS, Crossterm cannot watch /dev/tty for input; use the terminal's device instead.
 #[cfg(unix)]
 fn attach_terminal_to_stdin() -> io::Result<()> {
     use std::{
@@ -593,7 +588,6 @@ fn attach_terminal_to_stdin() -> io::Result<()> {
         path::PathBuf,
     };
 
-    // Stdout or stderr still point at the terminal, even when stdin is a pipe.
     let device = [libc::STDOUT_FILENO, libc::STDERR_FILENO]
         .into_iter()
         .find_map(|fd| {
@@ -645,7 +639,6 @@ fn attach_terminal_to_stdin() -> io::Result<()> {
     Ok(())
 }
 
-/// Stdin for `--encode` or `--decode` when no value was given on the command line.
 fn required_stdin() -> String {
     match read_piped_stdin() {
         Ok(Some(text)) => text,
@@ -679,8 +672,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // Read piped text first. Keys still come from the terminal, so stdin must be
-    // attached to it before crossterm checks keyboard support.
+    // Reattach stdin before Crossterm initializes its terminal event source.
     let piped = read_piped_stdin()?;
     if piped.is_some() {
         attach_terminal_to_stdin()?;

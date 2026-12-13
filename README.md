@@ -40,18 +40,27 @@ cargo run --release
 
 ## Usage
 
-Open `morsekit` in its default `morse -> text` TUI mode (or `text -> morse` for terminals that do not support keying instead).
+**Start the TUI**
+
+Morse mode is the default when the terminal supports keying; otherwise, text mode is used.
 
 ```sh
 morsekit
 ```
 
-Piped input works too. Text piped in is pasted into the TUI input, and `--encode` / `--decode` read stdin when no value is given:
+Choose text mode explicitly:
 
 ```sh
-echo ". -" | morsekit
-echo ". -" | morsekit --decode   # ET
-echo "Hi" | morsekit --encode    # .... ..
+morsekit --mode text
+```
+
+**Translate from the command line**
+
+Pass input as an argument or pipe it in:
+
+```sh
+morsekit --decode ".... . .-.. .-.. ---"
+echo ".... . .-.. .-.. ---" | morsekit --decode
 ```
 
 > [!TIP]
