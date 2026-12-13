@@ -616,6 +616,30 @@ fn attach_terminal_to_stdin() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn attach_terminal_to_stdout() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    if io::stdout().is_terminal() {
+        return Ok(());
+    }
+    let tty = std::fs::OpenOptions::new().write(true).open("/dev/tty")?;
+    // SAFETY: both file descriptors are open, and dup2 only replaces stdout.
+    if unsafe { libc::dup2(tty.as_raw_fd(), libc::STDOUT_FILENO) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn attach_terminal_to_stdout() -> io::Result<()> {
+    if io::stdout().is_terminal() {
+        Ok(())
+    } else {
+        Err(io::Error::other("the TUI requires a terminal on stdout"))
+    }
+}
+
 #[cfg(not(unix))]
 fn attach_terminal_to_stdin() -> io::Result<()> {
     Ok(())
@@ -661,6 +685,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if piped.is_some() {
         attach_terminal_to_stdin()?;
     }
+    attach_terminal_to_stdout()?;
 
     let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
     let Some(mode) = args.initial_mode(keyboard_enhanced) else {
