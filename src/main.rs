@@ -23,7 +23,7 @@ use ratatui::{
 };
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, source::SineWave};
 use std::{
-    io,
+    io::{self, IsTerminal, Read},
     time::{Duration, Instant},
 };
 use text_layout::TextLayout;
@@ -68,24 +68,26 @@ struct Args {
     /// Initial TUI mode (defaults to Morse if supported, otherwise text)
     #[arg(long, value_enum)]
     mode: Option<Mode>,
-    /// Encode text to Morse code and exit
+    /// Encode text to Morse code and exit (reads stdin when TEXT is omitted)
     #[arg(
         short,
         long,
         value_name = "TEXT",
+        num_args = 0..=1,
         conflicts_with = "decode",
         allow_hyphen_values = true
     )]
-    encode: Option<String>,
-    /// Decode Morse code to text and exit
+    encode: Option<Option<String>>,
+    /// Decode Morse code to text and exit (reads stdin when MORSE is omitted)
     #[arg(
         short,
         long,
         value_name = "MORSE",
+        num_args = 0..=1,
         conflicts_with = "encode",
         allow_hyphen_values = true
     )]
-    decode: Option<String>,
+    decode: Option<Option<String>>,
     /// Mute beep sound
     #[arg(short, long)]
     mute: bool,
@@ -561,20 +563,121 @@ fn is_blink_on(elapsed: Duration) -> bool {
     (elapsed.as_millis() / CURSOR_BLINK_INTERVAL.as_millis()).is_multiple_of(2)
 }
 
+fn read_piped_stdin() -> io::Result<Option<String>> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    stdin.lock().read_to_string(&mut text)?;
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+    Ok(Some(text))
+}
+
+// On macOS, Crossterm cannot watch /dev/tty for input; use the terminal's device instead.
+#[cfg(unix)]
+fn attach_terminal_to_stdin() -> io::Result<()> {
+    use std::{
+        ffi::{CStr, OsStr},
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+        path::PathBuf,
+    };
+
+    let device = [libc::STDOUT_FILENO, libc::STDERR_FILENO]
+        .into_iter()
+        .find_map(|fd| {
+            // SAFETY: ttyname only reads the fd and returns a static string or null.
+            let name = unsafe { libc::ttyname(fd) };
+            (!name.is_null()).then(|| {
+                let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+                PathBuf::from(OsStr::from_bytes(bytes))
+            })
+        })
+        .unwrap_or_else(|| PathBuf::from("/dev/tty"));
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(device)?;
+    // SAFETY: both file descriptors are open, and dup2 only replaces fd 0.
+    if unsafe { libc::dup2(tty.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn attach_terminal_to_stdout() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    if io::stdout().is_terminal() {
+        return Ok(());
+    }
+    let tty = std::fs::OpenOptions::new().write(true).open("/dev/tty")?;
+    // SAFETY: both file descriptors are open, and dup2 only replaces stdout.
+    if unsafe { libc::dup2(tty.as_raw_fd(), libc::STDOUT_FILENO) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn attach_terminal_to_stdout() -> io::Result<()> {
+    if io::stdout().is_terminal() {
+        Ok(())
+    } else {
+        Err(io::Error::other("the TUI requires a terminal on stdout"))
+    }
+}
+
+#[cfg(not(unix))]
+fn attach_terminal_to_stdin() -> io::Result<()> {
+    Ok(())
+}
+
+fn required_stdin() -> String {
+    match read_piped_stdin() {
+        Ok(Some(text)) => text,
+        Ok(None) => Args::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "no text given: pass it after the flag or pipe it in",
+            )
+            .exit(),
+        Err(error) => {
+            eprintln!("error: could not read stdin: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     if let Err(error) = args.validate() {
         error.exit();
     }
 
-    if let Some(text) = &args.encode {
+    if let Some(text) = args.encode.clone() {
+        let text = text.unwrap_or_else(required_stdin);
         println!("{}", encode_text(text.trim()));
         return Ok(());
     }
-    if let Some(morse) = &args.decode {
-        println!("{}", decode_morse(morse));
+    if let Some(morse) = args.decode.clone() {
+        let morse = morse.unwrap_or_else(required_stdin);
+        println!("{}", decode_morse(&morse));
         return Ok(());
     }
+
+    // Reattach stdin before Crossterm initializes its terminal event source.
+    let piped = read_piped_stdin()?;
+    if piped.is_some() {
+        attach_terminal_to_stdin()?;
+    }
+    attach_terminal_to_stdout()?;
 
     let keyboard_enhanced = supports_keyboard_enhancement().unwrap_or(false);
     let Some(mode) = args.initial_mode(keyboard_enhanced) else {
@@ -605,14 +708,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
-        App::new(
+        let mut app = App::new(
             mode,
             keyboard_enhanced,
             timing,
             audio_device,
             f32::from(args.pitch),
-        )
-        .run(terminal)
+        );
+        if let Some(text) = &piped {
+            app.handle_paste(text);
+        }
+        app.run(terminal)
     })?;
 
     Ok(())
@@ -1355,6 +1461,18 @@ mod tests {
         }
 
         #[test]
+        fn encode_and_decode_without_a_value_read_stdin() {
+            for flag in ["-e", "--encode"] {
+                let args = Args::try_parse_from(["morsekit", flag]).expect("flag should parse");
+                assert_eq!(args.encode, Some(None));
+            }
+            for flag in ["-d", "--decode"] {
+                let args = Args::try_parse_from(["morsekit", flag]).expect("flag should parse");
+                assert_eq!(args.decode, Some(None));
+            }
+        }
+
+        #[test]
         fn parses_mode_encode_and_decode_flags() {
             use super::super::Mode;
 
@@ -1367,11 +1485,11 @@ mod tests {
             assert_eq!(args.mode, Some(Mode::TextToMorse));
 
             let args = Args::try_parse_from(["morsekit", "-e", "hello"]).expect("-e should parse");
-            assert_eq!(args.encode.as_deref(), Some("hello"));
+            assert_eq!(args.encode, Some(Some("hello".to_string())));
 
             let args =
                 Args::try_parse_from(["morsekit", "-d", "... --- ..."]).expect("-d should parse");
-            assert_eq!(args.decode.as_deref(), Some("... --- ..."));
+            assert_eq!(args.decode, Some(Some("... --- ...".to_string())));
 
             assert!(
                 Args::try_parse_from(["morsekit", "-e", "hi", "-d", ".... .."]).is_err(),
